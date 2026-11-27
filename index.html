@@ -52,7 +52,7 @@
 <script type="text/babel" data-presets="react">
 const { useState, useEffect, useCallback, useMemo } = React;
 
-const APP_VERSION = "6.62";
+const APP_VERSION = "6.64";
 
 /* ---------- Google Drive backup ----------
    Paste your own OAuth Client ID below (from Google Cloud Console — see README.md,
@@ -80,6 +80,17 @@ const GOOGLE_DRIVE_APP_ID = "60621934527";
 
 /* Newest first. Add a block each time something changes. */
 const CHANGELOG = [
+  { v:"6.64", date:"2026-11-18", title:"A partner-funded Payment Register entry can now actually be settled - \"owed back\" no longer stays stuck forever", items:[
+    "New: Payment Register's \"Paid\" screen now shows an \"Owed to partners\" summary, totalled per partner, for every Paid requisition still funded out of a partner's own pocket. A \"Settle up\" button raises one real repayment requisition for everything currently owed to that partner - mark it Paid once the money's actually gone out, same as any other payment.",
+    "Fixed: until now, \"paid by X - owed back\" was driven only by the Paid By field - there was no way anywhere in the app, or in any importable sheet column, to actually clear it once the partner was repaid. It would stay flagged forever, however you tried to settle it. Settle Up fixes that properly: the original requisition(s) now show \"repaid via <ref>\" in green instead, and keep counting as real cost at their own site exactly as before - only the new repayment is excluded from site totals, so the same spend is never counted twice.",
+    "Deliberately built as a brand-new field (not reusing the existing \"combine into a bigger payment\" roll-up), because that roll-up already does something different for a different reason - it's meant for this requisition's own payment having physically gone out as part of a larger transfer, and Site Summary deliberately drops that requisition from its site-cost totals because of it. Reusing it for a partner repayment would have wrongly wiped the real site cost of what was actually bought, just because of who personally funded it - this way, the material Harshad (or anyone) fronted money for still shows up as a real cost at the right site, forever, while the debt itself gets tracked and cleared separately.",
+    "Checked Office Expenses' own \"Settle up\" (the one next to \"Spent, not yet claimed\") end to end while in there - it's a separate, older mechanism, and it's unaffected by this change and still working correctly.",
+  ]},
+  { v:"6.63", date:"2026-11-18", title:"Office Master sync now flags rows no longer in the sheet, for you to review and remove", items:[
+    "New: every Office Master sync now also checks whether an expense it previously brought in from that same sheet is still there at all. If it isn't, it's shown on a new \"No longer in this sheet\" list on the sync review screen - nothing is ever removed automatically. You tick the ones you're sure should go, same as everything else on that screen, and only those are deleted when you confirm.",
+    "This only ever flags an expense the app can positively trace back to that exact sheet - a row you typed in by hand, or one brought in before this version, is never touched or flagged, even if it looks similar. The very first sync after updating mostly just starts tracing rows that still match the sheet; rows start showing up on the removal list from the sync after that, once something that WAS traced later goes missing.",
+    "This is about Office Master specifically, synced live from Google Sheets/Drive - it doesn't apply to Import from Excel (a one-off file has no ongoing \"sheet\" to compare against), and it doesn't retroactively find the duplicates created by the name-correction bug fixed in v6.62 - those were never traced in the first place, so there's nothing for this to compare them against yet.",
+  ]},
   { v:"6.62", date:"2026-11-17", title:"Correcting a misspelled name in your sheet no longer imports it as a second, duplicate entry", items:[
     "Reported case: one person who is both a salaried employee and a house/land owner, whose name had been written two slightly different ways across your sheets - fixing the spelling to be consistent made the next sync try to bring it in as a brand-new entry instead of recognising it as the same person, corrected.",
     "Root cause: every place that decides \"is this sheet row already in the app, or is it new\" used to include the Name field as part of that test, with no way around it except a Ref No. (which most of your sheets don't carry). The very first sync after a name is corrected changes that test's result, so the row stopped matching its own existing record and came in again as a second one - this was true for Payment Requisitions, Payment Register, Expenses/Office Master, Vendors, Employees, and Rent & EMI alike, both on live Google Sheets sync and on Import from Excel.",
@@ -794,12 +805,32 @@ function warnIfDuplicateLedgerName(vendors, v){
 }
 const emptyReq = {
   coveredById:"", coveredByRef:"", dupOk:[], id:"", refNo:"", date:"", site:"", category:"", subCategory:"", vendorId:"", name:"", amount:"", description:"", paymentStatus:"Pending", accNo:"", ifsc:"", paidBy:"Company", paymentDate:"", paymentMode:"", paidAmount:"", tdsAmount:"", recovered:false, isReimbursement:false, claimId:"", exported:false, utilityImported:false, createdAt:0,
+  // v6.64: separate from coveredById/coveredByRef above - those mean something
+  // different (this requisition's OWN payment physically went out as part of
+  // a different transaction), and Site Summary's sourcesFor deliberately drops
+  // isRolledUp rows from site-cost totals because of it. partnerSettledById
+  // instead tracks whether a partner-funded requisition's "owed back" balance
+  // has since been repaid - the id/ref of the dedicated reimbursement
+  // requisition raised to repay them (see settlePartnerDues in
+  // PaymentRegisterTab). The requisition this is set on keeps counting as
+  // real site cost exactly as before; only the new reimbursement requisition
+  // is excluded, so nothing doubles up.
+  partnerSettledById:"", partnerSettledRef:"",
   salaryMonth:"" }; // set only on a requisition generated from Payroll, e.g. "2026-08" - how "already generated this month" is detected without guessing from text
 const PAYMENT_MODES = ["NEFT","RTGS","IMPS","UPI","Cheque","Cash","Other"];
 
 const emptyExpense = { id:"", date:"", periodText:"", expenseType:"Site Purchase", site:"", category:"", subCategory:"",
   vendorName:"", description:"", amount:"", paidBy:"", paidDate:"", settledTo:"", claimId:"", claimRef:"",
-  onwardTo:"", onwardDate:"", fromReqId:"", seq:0, createdAt:0 };
+  onwardTo:"", onwardDate:"", fromReqId:"", seq:0, createdAt:0,
+  // v6.63: which configured Office Master sheet source this expense was
+  // last confirmed to still match, by id (see SheetSyncTab's sheet config
+  // — NOT the Drive file id, which can change if the file is replaced).
+  // Blank means "not known to come from a sheet sync" — a manually-typed
+  // expense, or one brought in before this field existed — and such a row
+  // is NEVER a candidate for the "no longer in the sheet" cleanup below;
+  // only a row this field was actually set on can ever be proposed for
+  // removal, so nothing is removed on a guess.
+  officeMasterSourceId:"" };
 
 // Settled means the person has actually been paid back.
 // Where each person stands: what they spent, what has been squared up, and
@@ -3906,7 +3937,7 @@ function ERPApp(){
     // is queued unless there's actually something worth the user's
     // attention — no interruption for "nothing new".
     function queueResult(entry){
-      const hasSomethingToReview = entry.toAdd.length > 0 || (entry.toUpdate && entry.toUpdate.length > 0);
+      const hasSomethingToReview = entry.toAdd.length > 0 || (entry.toUpdate && entry.toUpdate.length > 0) || (entry.toRemove && entry.toRemove.length > 0);
       if (silent && !hasSomethingToReview) return;
       setSheetPreviewQueue(q => [...q.filter(p => p.kind !== kind), entry]);
     }
@@ -4038,6 +4069,13 @@ function ERPApp(){
       const usedExpense = new Set();
       const seenKeys = new Set();
       const toUpdate = [];
+      // v6.63: every existing expense actually found in the sheet THIS sync
+      // (matched any way at all — by id, exact resync, correction key, or
+      // the name-correction soft match), regardless of whether anything
+      // needed patching. Used after this loop to find the opposite: an
+      // Office-Master-tagged expense that used to match something here and
+      // no longer does — see "no longer in Office Master" below.
+      const matchedThisSync = new Set();
 
       collected.forEach((c, i) => {
         const { out, problems } = mapRowGeneric(c.row, tpl, map);
@@ -4061,14 +4099,22 @@ function ERPApp(){
         // Expense Type column becomes the Expense Type instead of blank.
         if (!out.expenseType) { const t = expenseTypeFromSite(out.site); if (t) out.expenseType = t; }
         if (!out.site) out.site = c.source;
+        // v6.63: tag every incoming row with the sheet source it actually
+        // came from. Carried on `out`, so any toUpdate push using `data:out`
+        // further down backfills this onto an already-existing expense that
+        // predates this field — see the exact-match branch below for the
+        // one path that doesn't push `data:out` wholesale and needs it
+        // handled explicitly.
+        out.officeMasterSourceId = c.sourceId || "";
 
         const idHit = out.id ? (expenses||[]).find(x => x.id === String(out.id).trim() && !usedExpense.has(x.id)) : null;
-        if (idHit) { usedExpense.add(idHit.id); toUpdate.push({ existing:idHit, data:out, source:c.source }); return; }
+        if (idHit) { usedExpense.add(idHit.id); matchedThisSync.add(idHit.id); toUpdate.push({ existing:idHit, data:out, source:c.source }); return; }
 
         const k = [out.date || out.periodText, String(out.paidBy||"").toLowerCase(), Number(out.amount||0),
                    String(out.description||"").toLowerCase(), String(out.subCategory||"").toLowerCase()].join("|");
         const exactHit = existingByKey.get(k);
         if (exactHit) {
+          matchedThisSync.add(exactHit.id);
           // v6.51: an exact re-sync normally means nothing changed, so it's
           // silently skipped below as a duplicate — but if the app's copy has
           // no Expense Type yet and this sync just worked one out from the
@@ -4076,10 +4122,20 @@ function ERPApp(){
           // applying, so the Office/Travel backlog clears on an ordinary
           // re-sync instead of needing every old row touched by hand. Only
           // the Expense Type field is patched — nothing else on the row.
-          if (!exactHit.expenseType && out.expenseType && !usedExpense.has(exactHit.id)) {
-            usedExpense.add(exactHit.id);
-            toUpdate.push({ existing:exactHit, data:{ expenseType: out.expenseType }, source:c.source });
-            return;
+          // v6.63: also backfills officeMasterSourceId on this exact match
+          // whenever it's missing or stale, so an expense synced before
+          // this version (or from a since-recreated source) still becomes
+          // eligible for the "no longer in the sheet" check below, without
+          // needing every old row touched by hand.
+          const needsTagBackfill = exactHit.officeMasterSourceId !== out.officeMasterSourceId;
+          if ((!exactHit.expenseType && out.expenseType) || needsTagBackfill) {
+            if (!usedExpense.has(exactHit.id)) {
+              usedExpense.add(exactHit.id);
+              const patch = { officeMasterSourceId: out.officeMasterSourceId };
+              if (!exactHit.expenseType && out.expenseType) patch.expenseType = out.expenseType;
+              toUpdate.push({ existing:exactHit, data:patch, source:c.source });
+              return;
+            }
           }
           duplicates.push({ data:out, source:c.source, why:"already in the app" });
           return;
@@ -4088,6 +4144,7 @@ function ERPApp(){
         const corrHit = byCorrectionKey.get(correctionKeyOf(out));
         if (corrHit && !usedExpense.has(corrHit.id)) {
           usedExpense.add(corrHit.id);
+          matchedThisSync.add(corrHit.id);
           toUpdate.push({ existing:corrHit, data:out, source:c.source });
           return;
         }
@@ -4109,6 +4166,7 @@ function ERPApp(){
            String(e.description||"").trim().toLowerCase()].join("|") === softKey);
         if (softCandidates.length === 1) {
           usedExpense.add(softCandidates[0].id);
+          matchedThisSync.add(softCandidates[0].id);
           toUpdate.push({ existing:softCandidates[0], data:out, source:c.source });
           return;
         }
@@ -4118,7 +4176,21 @@ function ERPApp(){
         toAdd.push({ data:out, source:c.source });
       });
 
-      queueResult({ kind, toAdd, toUpdate, duplicates, errors, failures, missing, map, headers, list, fileReport, skippedFiles, seenFiles, notes });
+      // v6.63: "no longer in Office Master" — an expense this app already
+      // tagged as having come from one of the source(s) actually being
+      // synced right now, that nothing in this sync's rows matched. Never
+      // auto-removed: queued for the user to tick on the review screen,
+      // same as every other destructive action in this app. An expense
+      // with no tag at all (typed by hand, or synced before this field
+      // existed and never since re-confirmed against the sheet) is never a
+      // candidate — only a row this app has positively tagged can be
+      // proposed for removal, so nothing is removed on a guess.
+      const syncedSourceIds = new Set((list||[]).map(sh => sh.id).filter(Boolean));
+      const toRemove = (expenses||[])
+        .filter(e => e.officeMasterSourceId && syncedSourceIds.has(e.officeMasterSourceId) && !matchedThisSync.has(e.id))
+        .map(e => ({ existing:e }));
+
+      queueResult({ kind, toAdd, toUpdate, toRemove, duplicates, errors, failures, missing, map, headers, list, fileReport, skippedFiles, seenFiles, notes });
       return;
     }
 
@@ -4543,7 +4615,14 @@ function ERPApp(){
       try {
         const data = await driveReadFileById(sh.fileId, token, sh.tab, sh.resourceKey, DIESEL_LOG_SYNC_KINDS.has(sh.kind));
         if (!data || data.ok === false) throw new Error((data && data.error) || "The file could not be read");
-        (data.rows || []).forEach(r => collected.push({ row:r, source: r.__folder || r.__file || sh.name }));
+        // v6.63: sourceId (the sheet CONFIG's own stable id, not the Drive
+        // file id) travels with every row so buildPreview can tell exactly
+        // which configured source each row came from — needed for the
+        // "no longer in the sheet" staleness check on Office Master, which
+        // must only ever compare against the specific source(s) actually
+        // being synced this round, never a different Office Master source
+        // the user has configured but isn't syncing right now.
+        (data.rows || []).forEach(r => collected.push({ row:r, source: r.__folder || r.__file || sh.name, sourceId: sh.id }));
         if (data.files) fileReport.push(...data.files);
         if (data.skipped && data.skipped.length) skippedFiles.push(...data.skipped);
         if (data.seen) seenFiles.push(...data.seen);
@@ -4620,7 +4699,8 @@ function ERPApp(){
     const preview = sheetPreviewQueue[0];
     if (!preview) return;
     const hasUpdates = preview.toUpdate && preview.toUpdate.length > 0;
-    if (preview.toAdd.length === 0 && !hasUpdates) return;
+    const hasRemovals = preview.toRemove && preview.toRemove.length > 0;
+    if (preview.toAdd.length === 0 && !hasUpdates && !hasRemovals) return;
     const stamp = new Date().toISOString();
 
     // v6.51: rows the person unticked on the "Check before importing" screen
@@ -4632,7 +4712,14 @@ function ERPApp(){
     // by every branch below, same rule ImportTab's own apply() already uses.
     const keptToAdd = preview.toAdd.filter((_, n) => !sheetSkip.has("a" + n));
     const keptToUpdate = (preview.toUpdate || []).filter((_, n) => !sheetSkip.has("u" + n));
-    if (!keptToAdd.length && !keptToUpdate.length) {
+    // v6.63: "no longer in the sheet" removal candidates work the other way
+    // round from every other row on this screen — a row here is deletion,
+    // not an addition or a correction, so it starts OUT and only a row the
+    // user actively ticks ("r"+n present in sheetSkip) is removed. Every
+    // other list on this screen starts fully ticked and a tick REMOVES it
+    // from what happens; this one has to start empty, on purpose.
+    const keptToRemove = (preview.toRemove || []).filter((_, n) => sheetSkip.has("r" + n));
+    if (!keptToAdd.length && !keptToUpdate.length && !keptToRemove.length) {
       showToast("Nothing is ticked", "error");
       return;
     }
@@ -4650,6 +4737,17 @@ function ERPApp(){
           ? { ...x, ...Object.fromEntries(Object.entries(u.data).filter(([k,val]) => k !== "id" && val !== "" && val !== undefined)) }
           : x);
       });
+      // v6.63: removal happens last and only to rows explicitly ticked on
+      // the review screen (see keptToRemove above) — never automatic, no
+      // exceptions, consistent with every other destructive action in this
+      // app. A row that was just matched/updated above can never also be
+      // in keptToRemove (buildPreview's matchedThisSync keeps the two sets
+      // disjoint), so this never removes something this very sync also
+      // just confirmed is still in the sheet.
+      if (keptToRemove.length) {
+        const removeIds = new Set(keptToRemove.map(r => r.existing.id));
+        base = base.filter(x => !removeIds.has(x.id));
+      }
 
       const added = keptToAdd.map((a, idx) => ({
         ...emptyExpense, ...a.data, id: uid(), claimId:"", claimRef:"", createdAt: Date.now() + idx,
@@ -4669,7 +4767,7 @@ function ERPApp(){
       setLists(nl);
 
       setSheets(sheets.map(x => (preview.list || []).some(l => l.id === x.id) ? { ...x, lastSync: stamp } : x));
-      showToast(`${added.length} expense(s) brought in${keptToUpdate.length ? ` · ${keptToUpdate.length} updated` : ""}`);
+      showToast(`${added.length} expense(s) brought in${keptToUpdate.length ? ` · ${keptToUpdate.length} updated` : ""}${keptToRemove.length ? ` · ${keptToRemove.length} removed` : ""}`);
       setSheetPreviewQueue(q => q.slice(1));
       return;
     }
@@ -8303,6 +8401,18 @@ function isPartnerPaid(r){
   const by = String(r.paidBy || "").trim();
   return !!by && by.toLowerCase() !== "company";
 }
+// v6.64: a partner-funded requisition whose "owed back" balance genuinely
+// still needs settling right now - actually Paid (the purchase really
+// happened), not already bundled into a different payment (isRolledUp means
+// something else entirely - see emptyReq's comment), not itself a
+// reimbursement, and not already repaid via settlePartnerDues. Every "owed
+// back" badge and every Settle Up candidate list should use THIS, not
+// isPartnerPaid alone - isPartnerPaid only says who funded it, never whether
+// it's still outstanding.
+function isPartnerOwed(r){
+  return isPartnerPaid(r) && isInRegister(r) && !isRolledUp(r) && !r.isReimbursement && !r.partnerSettledById;
+}
+function isPartnerDebtSettled(r){ return isPartnerPaid(r) && !!r.partnerSettledById; }
 
 function PaymentDetailsModal({ req, onCancel, onSave }){
   const [date, setDate] = useState(req.paymentDate || todayStr());
@@ -12793,6 +12903,9 @@ function SheetSyncTab({ sheets, setSheets, reqs, setReqs, vendors, setVendors, l
           {preview.toUpdate && preview.toUpdate.length > 0 && (
             <ReviewRow label={syncKindMeta(preview.kind).updateLabel || "Existing rows to update"} value={preview.toUpdate.length} />
           )}
+          {preview.toRemove && preview.toRemove.length > 0 && (
+            <ReviewRow label="No longer in this sheet" value={preview.toRemove.length} />
+          )}
           <ReviewRow label="Skipped as duplicates" value={preview.duplicates.length} />
           <ReviewRow label="Rows with problems" value={preview.errors.length} />
           {preview.kind === "requisitions" && preview.toAdd.some(a=>a.data.__recurringMatchId) && (
@@ -13023,6 +13136,56 @@ function SheetSyncTab({ sheets, setSheets, reqs, setReqs, vendors, setVendors, l
           </div>
           ); })()}
 
+        {preview.toRemove && preview.toRemove.length > 0 && (() => {
+          // v6.63: the one section on this screen that works backwards from
+          // every other one above — these are rows this app previously
+          // brought in from this exact Office Master source and can no
+          // longer find there at all. Nothing here is removed unless YOU
+          // tick it, and it starts fully UNticked on purpose — the opposite
+          // default from "Will be added"/"will be updated" above, because
+          // this one deletes instead of adding or correcting.
+          const keptCount = preview.toRemove.filter((_,n)=>skip.has("r"+n)).length;
+          const allOn = keptCount === preview.toRemove.length;
+          return (
+          <div style={{ background:SURFACE, borderRadius:16, padding:16, marginBottom:16, border:`1.5px solid ${RED}` }}>
+            <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", gap:10, marginBottom:6 }}>
+              <div style={{ fontWeight:700, color:RED, fontSize:14 }}>
+                No longer in this sheet ({keptCount} of {preview.toRemove.length} ticked to remove)
+              </div>
+              {preview.toRemove.length > 1 && (
+                <button onClick={()=>setSkip(prev => {
+                    const n = new Set(prev);
+                    if (allOn) preview.toRemove.forEach((_,x)=>n.delete("r"+x));
+                    else preview.toRemove.forEach((_,x)=>n.add("r"+x));
+                    return n;
+                  })}
+                  style={{ fontSize:12.5, fontWeight:700, color:RED, background:"none", border:"none", cursor:"pointer", padding:0 }}>
+                  {allOn ? "Untick all" : "Tick all"}
+                </button>
+              )}
+            </div>
+            <div style={{ fontSize:12, color:MUTED, marginBottom:10, lineHeight:1.5 }}>
+              These used to match a row in this sheet and don't anymore — most likely removed or renamed there since the last sync. Tick the ones you're sure should actually be deleted from the app; anything left unticked stays exactly as it is, untouched.
+            </div>
+            {preview.toRemove.map((r,i) => (
+              <div key={i} onClick={()=>setSkip(prev => {
+                  const n = new Set(prev); n.has("r"+i) ? n.delete("r"+i) : n.add("r"+i); return n;
+                })}
+                style={{ display:"flex", alignItems:"center", gap:10, padding:"7px 0", cursor:"pointer",
+                  borderTop: i? `1px solid ${SAND}`:"none", fontSize:13, color:INK,
+                  textDecoration: skip.has("r"+i) ? "line-through" : "none" }}>
+                <div style={{ width:19, height:19, borderRadius:5, flexShrink:0,
+                  display:"flex", alignItems:"center", justifyContent:"center",
+                  background: skip.has("r"+i) ? RED : SURFACE,
+                  border:`2px solid ${skip.has("r"+i) ? RED : "#C7D0DE"}` }}>
+                  {skip.has("r"+i) && <Icon name="check" size={11} color="#fff" />}
+                </div>
+                <span>{syncKindMeta(preview.kind).describe(r.existing)}</span>
+              </div>
+            ))}
+          </div>
+          ); })()}
+
         {preview.duplicates.length > 0 && (
           <div style={{ background:SURFACE, borderRadius:16, padding:16, marginBottom:16, border:`1.5px solid ${AMBER}` }}>
             <div style={{ fontWeight:700, color:AMBER, fontSize:14, marginBottom:6 }}>Skipped as duplicates ({preview.duplicates.length})</div>
@@ -13064,10 +13227,14 @@ function SheetSyncTab({ sheets, setSheets, reqs, setReqs, vendors, setVendors, l
           const keptUpd = selectable
             ? (preview.toUpdate||[]).filter((_,n)=>!skip.has("u"+n)).length
             : ((preview.toUpdate && preview.toUpdate.length) || 0);
-          const nothing = keptAdd === 0 && keptUpd === 0;
+          // v6.63: toRemove is opt-in (ticked = selected), the opposite of
+          // toAdd/toUpdate above (ticked = excluded) — see its own section.
+          const keptRem = (preview.toRemove||[]).filter((_,n)=>skip.has("r"+n)).length;
+          const nothing = keptAdd === 0 && keptUpd === 0 && keptRem === 0;
           const parts = [];
           if (keptAdd) parts.push(`${keptAdd} new ${meta.itemLabel}(s)`);
           if (keptUpd) parts.push(meta.updateSummary ? meta.updateSummary(keptUpd) : `${keptUpd} updated`);
+          if (keptRem) parts.push(`${keptRem} removed`);
           return (
             <BigButton icon="check"
               label={nothing ? (selectable ? "Nothing ticked" : "Nothing new to import") : `Import — ${parts.join(" · ")}`}
@@ -14615,7 +14782,7 @@ function RequisitionDetail({ req, vendors, reqs, setReqs, expenses, setExpenses,
         // on two payments.
         const allExp = (expenses||[]);
         const payCandidates = (reqs||[]).filter(r => r.id !== req.id && !isRolledUp(r) && !r.isReimbursement);
-        const partnerPaid = payCandidates.filter(isPartnerPaid);
+        const partnerPaid = payCandidates.filter(isPartnerOwed);
         const attachable = (attachTab === "payments")
           ? (payOnlyPartner ? partnerPaid : payCandidates)
           : allExp;
@@ -14956,9 +15123,14 @@ function RequisitionDetail({ req, vendors, reqs, setReqs, expenses, setExpenses,
                               ? `${e.refNo || "no ref"}${e.date ? " · " + fmtDate(e.date) : ""} · ${e.site || "no site"}`
                               : `${e.paidBy || "Unassigned"} · ${e.expenseType || EXP_TYPE_UNSET}${e.date ? " · " + fmtDate(e.date) : ""}`}
                           </div>
-                          {isPay && isPartnerPaid(e) && (
+                          {isPay && isPartnerOwed(e) && (
                             <div style={{ fontSize:11, fontWeight:700, color:AMBER, marginTop:2 }}>
                               paid by {e.paidBy} - owed back
+                            </div>
+                          )}
+                          {isPay && isPartnerDebtSettled(e) && (
+                            <div style={{ fontSize:11, fontWeight:700, color:GREEN, marginTop:2 }}>
+                              paid by {e.paidBy} - repaid via {e.partnerSettledRef || "a settlement"}
                             </div>
                           )}
                           {mine && (
@@ -17589,8 +17761,64 @@ function PaymentRegisterTab({ reqs, setReqs, vendors, expenses, setExpenses, cas
   const [adding, setAdding] = useState(null);
   const [openReq, setOpenReq] = useState(null);
   const [editReq, setEditReq] = useState(null);
+  // v6.64: which partner's "owed back" balance is being settled right now -
+  // holds the name while the date-pick modal below is open, null otherwise.
+  const [settlingPartner, setSettlingPartner] = useState(null);
 
   const paid = useMemo(() => reqs.filter(r => isInRegister(r) && !isRolledUp(r)), [reqs]);
+
+  // v6.64: what's currently owed back to each partner who personally funded
+  // one or more Paid requisitions - the Payment Register equivalent of
+  // Expenses' own "Spent, not yet claimed, by partner" with its Settle Up.
+  const owedByPartner = useMemo(() => {
+    const map = {};
+    reqs.filter(isPartnerOwed).forEach(r => {
+      const k = r.paidBy || "Unassigned";
+      (map[k] = map[k] || []).push(r);
+    });
+    return Object.entries(map)
+      .map(([who, rows]) => ({ who, rows, total: rows.reduce((a,r)=>a+Number(r.amount||0), 0) }))
+      .sort((a,b) => b.total - a.total);
+  }, [reqs]);
+  const totalOwedToPartners = owedByPartner.reduce((a,x)=>a+x.total, 0);
+
+  // v6.64: raises one real reimbursement requisition (money actually leaving
+  // the company's own bank to repay the partner) covering everything
+  // currently owed to them - mirrors Expenses' settleUpPerson/applyClaim
+  // exactly, so it behaves the way Meet already knows from that screen.
+  // Deliberately does NOT touch coveredById/isRolledUp - that tracks a
+  // different thing (this requisition's own payment physically went out as
+  // part of a different transaction) and Site Summary's sourcesFor drops
+  // isRolledUp rows from its site-cost totals because of it; reusing it here
+  // would wrongly wipe the real site cost of what was bought, just because of
+  // who personally funded it. The settled requisition(s) keep counting at
+  // their own site exactly as before - only the new reimbursement is flagged
+  // isReimbursement so Site Summary never counts the same spend twice.
+  function settlePartnerDues(who){
+    const rows = reqs.filter(r => isPartnerOwed(r) && (r.paidBy || "Unassigned") === who);
+    if (!rows.length) { showToast("Nothing currently owed to them", "error"); return; }
+    setSettlingPartner(who);
+  }
+  function applySettlePartnerDues(iso){
+    const who = settlingPartner;
+    const rows = reqs.filter(r => isPartnerOwed(r) && (r.paidBy || "Unassigned") === who);
+    if (!rows.length) { setSettlingPartner(null); return; }
+    const total = rows.reduce((a,r)=>a+Number(r.amount||0), 0);
+    const id = uid();
+    const ref = nextRefNo(reqs, iso);
+    const requisition = {
+      ...emptyReq, id, refNo: ref, date: iso,
+      site: REIMB_SITE, category: REIMB_CATEGORY, subCategory: REIMB_CATEGORY,
+      name: who, amount: total,
+      description: `Repaying ${who} - ${rows.length} requisition(s) they funded: ${rows.map(r=>r.refNo||"no ref").join(", ")}`,
+      paymentStatus: "Pending", paidBy: "Company",
+      isReimbursement: true, createdAt: Date.now(),
+    };
+    setReqs([...reqs, requisition].map(r => rows.some(x=>x.id===r.id)
+      ? { ...r, partnerSettledById: id, partnerSettledRef: ref } : r));
+    setSettlingPartner(null);
+    showToast(`${ref} raised for ₹${fmtINR(total)} - mark it Paid once ${who} has actually been repaid`);
+  }
 
   // v6.33: duplicate-payment checker. Groups the paid register by site+name+
   // amount+Payment Date (deliberately NOT the requisition's own Date field —
@@ -18438,6 +18666,73 @@ function PaymentRegisterTab({ reqs, setReqs, vendors, expenses, setExpenses, cas
         </div>
       )}
 
+      {owedByPartner.length > 0 && (
+        <div style={{ background:SURFACE, borderRadius:16, padding:16, marginBottom:14, border:`1.5px solid ${AMBER}` }}>
+          <div style={{ fontSize:12, fontWeight:600, color:MUTED }}>Owed to partners</div>
+          <div style={{ fontSize:22, fontWeight:700, color:AMBER }}>₹{fmtINR(totalOwedToPartners)}</div>
+          <div style={{ fontSize:12, color:MUTED, marginTop:2 }}>
+            Paid out of a partner's own pocket, not yet repaid from the company
+          </div>
+          <div style={{ marginTop:14, paddingTop:14, borderTop:`1px solid ${SAND}` }}>
+            {owedByPartner.map(({ who, rows, total }) => (
+              <div key={who} style={{ display:"flex", alignItems:"center", justifyContent:"space-between", gap:10, padding:"7px 0" }}>
+                <div>
+                  <div style={{ fontWeight:500, color:INK, fontSize:14 }}>{who}</div>
+                  <div style={{ fontSize:11, color:MUTED, marginTop:1 }}>{rows.length} requisition(s)</div>
+                </div>
+                <div style={{ display:"flex", alignItems:"center", gap:10, flexShrink:0 }}>
+                  <span style={{ fontWeight:700, color:INK, fontSize:14 }}>₹{fmtINR(total)}</span>
+                  <button onClick={()=>settlePartnerDues(who)}
+                    style={{ fontSize:12, fontWeight:700, padding:"7px 11px", borderRadius:10,
+                      background:INK, color:"#fff", border:"none", cursor:"pointer", whiteSpace:"nowrap" }}>
+                    Settle up
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {settlingPartner && (() => {
+        const rows = reqs.filter(r => isPartnerOwed(r) && (r.paidBy||"Unassigned") === settlingPartner);
+        const total = rows.reduce((a,r)=>a+Number(r.amount||0), 0);
+        const info = (
+          <div style={{ background:"#F1F4F9", borderRadius:14, padding:14, marginBottom:16 }}>
+            <div style={{ display:"flex", justifyContent:"space-between", fontSize:13, marginBottom:5 }}>
+              <span style={{ color:MUTED }}>Repaying</span>
+              <span style={{ fontWeight:700, color:INK }}>{settlingPartner}</span>
+            </div>
+            <div style={{ display:"flex", justifyContent:"space-between", fontSize:13, marginBottom:5 }}>
+              <span style={{ color:MUTED }}>Requisitions covered</span>
+              <span style={{ fontWeight:700, color:INK }}>{rows.length}</span>
+            </div>
+            <div style={{ display:"flex", justifyContent:"space-between", fontSize:15,
+              paddingTop:8, borderTop:`1px solid ${SAND}` }}>
+              <span style={{ fontWeight:700, color:INK }}>Total</span>
+              <span className="num" style={{ fontWeight:800, color:INK }}>₹{fmtINR(total)}</span>
+            </div>
+            <div style={{ fontSize:12, color:MUTED, marginTop:10, lineHeight:1.5 }}>
+              This raises a new Pending requisition payable to {settlingPartner} for this total. The {rows.length} requisition(s)
+              above keep counting at their own site exactly as before - only this new one is excluded, so nothing is
+              double-counted. Mark it Paid once the money has actually gone out.
+            </div>
+          </div>
+        );
+        return (
+          <DatePickModal
+            title={`Date you're raising this for ${settlingPartner}`}
+            subtitle="This becomes the new requisition's date - it starts Pending, mark it Paid separately once repaid."
+            label="Date"
+            initial={todayStr()}
+            confirmLabel="Raise repayment"
+            extra={info}
+            onCancel={()=>setSettlingPartner(null)}
+            onConfirm={applySettlePartnerDues}
+          />
+        );
+      })()}
+
       <button onClick={()=>goTo("categorybreakdown")}
         style={{ width:"100%", marginBottom:10, padding:"12px 0", borderRadius:14, fontSize:13.5, fontWeight:600,
           background:"#EEF0FE", color:INK, border:`1px solid ${SAND}`, cursor:"pointer",
@@ -18503,9 +18798,14 @@ function PaymentRegisterTab({ reqs, setReqs, vendors, expenses, setExpenses, cas
               <div style={{ fontSize:12, color:MUTED, marginTop:3 }}>
                 {fmtDate(r.paymentDate || r.date)} · {r.site} · {r.refNo || "no ref"}
               </div>
-              {isPartnerPaid(r) && (
+              {isPartnerOwed(r) && (
                 <div style={{ fontSize:11.5, fontWeight:700, color:AMBER, marginTop:4 }}>
                   paid by {r.paidBy} - owed back
+                </div>
+              )}
+              {isPartnerDebtSettled(r) && (
+                <div style={{ fontSize:11.5, fontWeight:700, color:GREEN, marginTop:4 }}>
+                  paid by {r.paidBy} - repaid via {r.partnerSettledRef || "a settlement"}
                 </div>
               )}
               {r.name === UNNAMED_PAYEE && (
