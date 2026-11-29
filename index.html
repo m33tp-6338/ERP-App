@@ -52,7 +52,7 @@
 <script type="text/babel" data-presets="react">
 const { useState, useEffect, useCallback, useMemo } = React;
 
-const APP_VERSION = "6.65";
+const APP_VERSION = "6.67";
 
 /* ---------- Google Drive backup ----------
    Paste your own OAuth Client ID below (from Google Cloud Console — see README.md,
@@ -80,6 +80,23 @@ const GOOGLE_DRIVE_APP_ID = "60621934527";
 
 /* Newest first. Add a block each time something changes. */
 const CHANGELOG = [
+  { v:"6.67", date:"2026-11-29", title:"Data Check now catches bank account mismatches and likely name-spelling mismatches too, and Payment Requisitions/Register get their own \"No longer in this sheet\" tracking", items:[
+    "Request: \"I also want the app to give me all data mismatch, whatever it is to me on a separate page so that i can change that from excel and when synced again, make changes instead of duplicating.\" The existing Data Check page (until now, only requisition date problems) is now that page.",
+    "New on Data Check: a bank account mismatch section, computed live from data already in the app - no sync required to see it. Compares every ledger's own Master account number against whichever Requisition or Rent & EMI item most recently paid against them, across every ledger type (Vendor, Employee, Owner, Financier, EXIM, and so on). A plain mismatch is shown amber; if the number actually belongs to a DIFFERENT ledger entry, that's called out louder, in red, as a possible mix-up. Nothing is ever changed automatically in either direction - fix whichever side is wrong (Master, or the sheet, then resync) and the mismatch simply stops appearing, with nothing to separately mark resolved.",
+    "New on Data Check: a name-spelling mismatch section, catching two likely cases - (1) two ledger entries (Vendor/Employee/Owner, anything in your Vendors list) that look like the same party spelled two different ways, the \"salaried and a house owner\" scenario from v6.62, now caught even without a fresh sync; (2) a requisition's payee name that doesn't exactly match any ledger, with the closest ledger name suggested. Each suggestion offers \"Same party - confirm\" (saves it as a Remembered name spelling right there, so every future sync recognises them as one from then on - the actual fix for \"when synced again, make changes instead of duplicating\") or \"Different people\" (dismisses it for good, in case the two really are different). This fuzzy check only catches a small, typo-sized difference, by design - a bigger abbreviation-style gap (like a sheet's own \"Y. RAGHU\" vs a corrected \"Yedla Raghu\") still needs a one-time confirmed alias, same limit this project has always had here.",
+    "New: Payment Requisitions and Payment Register (both share one sync engine - see Where the user could still go wrong) now get their own \"No longer in this sheet\" review-screen section, the same tick-to-confirm removal list Office Master has had since v6.63 - a requisition this app already tagged as sourced from the sheet being synced right now, that nothing in this sync's rows matched any more. Addresses the \"some are deleted due to other reasons\" half of the request directly. The existing CORRECTABLE_FIELDS mechanism (v6.39/v6.51) already surfaces a changed Payment Date on that same review screen at the moment it happens - the \"payments return so the dates are changed\" half of the request was already visible there, not duplicated into a new mechanism here.",
+    "Also fixed, found while building this: two of v6.66's own review-screen sections (new master entries, bank account flags) were accidentally gated to only show for a \"Payment Requisitions\"-kind sync source, even though the underlying detection always ran for \"Payment Register\"-kind sources too (they share one buildPreview). A Payment Register sync would have computed the data but never shown it. Both sections now show for either source kind.",
+    "Also refined: a Master ledger with no bank account on file yet, whose first-ever linked payment happens to carry one, is no longer flagged as a \"mismatch\" (it's simply a gap being filled in, same as any other blank field) - only a genuinely differing, already-recorded number counts now. This was a real, if minor, noise source in v6.66's own bank-account flagging, now shared by both the sync-time check and this new at-rest one.",
+    "Deliberately the only new persisted data this adds is a small list of issue keys you've dismissed - every mismatch itself is computed fresh each time from your existing Vendors/Requisitions/Rent & EMI data, the same way the original date-check already worked, so a fixed mismatch clears itself with nothing to separately resolve.",
+  ]},
+  { v:"6.66", date:"2026-11-29", title:"Payment Requisitions can now propose new Employee/Vendor/Owner/EXIM master entries on their own, and flag bank account mismatches for you to review", items:[
+    "New: every live Google Sheets sync of Payment Requisitions now looks at each row's own Category (Salary+Salary -> Employee, Rent -> Owner, Purchase/Service -> Vendor, EXIM -> a new \"EXIM\" ledger type; Office and anything else are not handled by this). If the name on that row has no matching Master ledger entry anywhere yet, it's proposed on the sync review screen as a new master entry, tick-to-confirm and ticked by default - same convention as everywhere else on that screen. Nothing is ever created silently.",
+    "New: if the row's bank account number differs from what Master already has on file for that same person, it's shown for your own review - never changed automatically, in either direction. An ordinary mismatch is shown plainly; if the incoming number already belongs to a DIFFERENT ledger entry entirely, that's called out louder as a possible mix-up worth checking carefully before you touch anything.",
+    "Site-wise, as asked: a brand-new master entry only ever carries the one site its triggering row came in on. An EXISTING vendor/owner/employee's own site list is never added to by this feature - if they're now also paid from a site not yet on their ledger, that's still something to add by hand, on purpose.",
+    "Confirmed with you directly: Category decides the routing even for rows sited at \"EXIM\" or \"OFFICE\" - those two happen to also be Site names in your real sheet, but Site is never consulted here at all, only Category.",
+    "Also new: Vendor Master gets an editable \"Items/Services\" field - what you buy from them, or what they do for you. Pre-filled once, automatically, from the Sub-Category of whichever row triggered an auto-created entry; never silently rewritten by a later sync once you've edited it yourself. Separately, every non-Employee ledger's detail screen now also shows a live \"Purchase/Service history\" - distinct items/sub-categories actually paid for, payment count in the trailing 12 months, and the most recent payment date, worked out fresh from your actual requisitions every time you look rather than stored anywhere, so it can never go stale the way a saved note could.",
+    "Deliberately scoped to the live Google Sheets sync only, same precedent as v6.63's \"No longer in this sheet\" - Import from Excel does not get this feature.",
+  ]},
   { v:"6.65", date:"2026-11-29", title:"Office Expenses: correcting a description no longer creates a duplicate, and a claim-attached expense actually stops showing \"owed\"", items:[
     "Reported case: travel/office expenses like \"AMD BLR- DP\" tidied up to \"AMD BLR- Dron Panchal\" kept creating a brand-new duplicate expense instead of updating the original - on both the live Office Master sync and Import from Excel.",
     "Root cause: unlike Requisitions (fixed in v6.62), Expenses had no fallback that ever dropped Description from its matching test - the exact key AND its only soft-match both still required Description to match, so correcting the description itself always missed both and came in again as new. Fixed the same way as Requisitions: a last-resort match on Paid By (through your confirmed \"Remembered name spellings\") + Amount + Sub-Category, leaving both Description and Date out of it - only trusted when exactly one existing expense fits, so two genuinely different expenses sharing payer+amount+sub-category are never merged by mistake.",
@@ -784,7 +801,12 @@ const STATUS_OPTIONS = ["Pending", "Approved", "Paid", "On Hold"];
 const STATUS_COLOR = { Pending: RED, Approved: AMBER, Paid: GREEN, "On Hold": MUTED };
 
 const emptyVendor = { id:"", name:"", ledgerType:"Vendor", gstin:"", legalName:"", tradeName:"", address:"", state:"", pan:"", category:"", bankName:"", accNo:"", ifsc:"", sites:[],
-  empCode:"", designation:"", department:"", doj:"", salary:"", phone:"", email:"", uan:"", esic:"", empStatus:"Active", dol:"", rollType:"On Roll", payType:"Fixed" };
+  empCode:"", designation:"", department:"", doj:"", salary:"", phone:"", email:"", uan:"", esic:"", empStatus:"Active", dol:"", rollType:"On Roll", payType:"Fixed",
+  // v6.66: free text, user-editable. Pre-filled only once, at auto-creation
+  // time from the Requisition row that triggered it (see newMasterEntries) -
+  // never silently rewritten by a later sync. The always-fresh view of what's
+  // actually been paid for lives on Vendor Detail's computed purchase history.
+  itemsOrServices:"" };
 // "Fixed" = paid the full Monthly Salary every month, same as always.
 // "Attendance-based" = that month's pay is worked out from imported attendance -
 // Monthly Salary ÷ days in that month × days present. Every employee defaults to
@@ -823,7 +845,14 @@ const emptyReq = {
   // real site cost exactly as before; only the new reimbursement requisition
   // is excluded, so nothing doubles up.
   partnerSettledById:"", partnerSettledRef:"",
-  salaryMonth:"" }; // set only on a requisition generated from Payroll, e.g. "2026-08" - how "already generated this month" is detected without guessing from text
+  salaryMonth:"",
+  // v6.67: the live-sync source (the Sheets tab's own entry id, not the Drive
+  // file id) this requisition was last confirmed to still match - same idea
+  // as Expenses' officeMasterSourceId (v6.63), a separate field since the two
+  // kinds have always lived in separate arrays. Drives the "No longer in this
+  // sheet" review-screen section for Requisitions/Register, which previously
+  // only ever existed for Office Master.
+  reqSyncSourceId:"" };
 const PAYMENT_MODES = ["NEFT","RTGS","IMPS","UPI","Cheque","Cash","Other"];
 
 const emptyExpense = { id:"", date:"", periodText:"", expenseType:"Site Purchase", site:"", category:"", subCategory:"",
@@ -1709,7 +1738,7 @@ async function verifyPermission(handle){
   } catch(e){ return false; }
 }
 const DEFAULT_COMPANY = { name:"", address:"", email:"", gstin:"", pan:"", iec:"", cin:"", tan:"", udyam:"" };
-const DEFAULT_LISTS = { sites:[], categories:[], subCategories:{}, types:["House Rent","Land Rent","Machinery Rent","Machinery Installment","Other"], ledgerTypes:["Vendor","Employee","Owner","Financier","Contractor","Partner","Other"],
+const DEFAULT_LISTS = { sites:[], categories:[], subCategories:{}, types:["House Rent","Land Rent","Machinery Rent","Machinery Installment","Other"], ledgerTypes:["Vendor","Employee","Owner","Financier","Contractor","Partner","EXIM","Other"],
   expenseTypes:["Site Purchase","Travel","Office"], people:[],
   utilityTypes:["Electricity","Water","Internet","Mobile","Gas","Municipal Tax"],
   companies:["Own Use","For Machinery"] };
@@ -1734,6 +1763,7 @@ function collectAllData(){
     dieselLogMachines: loadKey("erp:dieselLogMachines", []),
     settings: loadKey("erp:settings", { gstApiKey:"" }),
     nameAliases: loadKey("erp:nameAliases", []),
+    dismissedIssues: loadKey("erp:dismissedIssues", []),
     company: loadKey("erp:company", DEFAULT_COMPANY),
     lists: loadKey("erp:lists", DEFAULT_LISTS),
   };
@@ -2530,7 +2560,7 @@ const MENU_SECTIONS = [
   { group:"Data", items:[
     { id:"sheets",      label:"Sync from Google Sheets", desc:"Pull requisitions from site sheets" },
     { id:"import",      label:"Import from Excel",   desc:"Bring in vendors and requisitions" },
-    { id:"datacheck",   label:"Data Check",          desc:"Find requisitions with a suspect date" },
+    { id:"datacheck",   label:"Data Check",          desc:"Suspect dates, bank account mismatches, and likely name-spelling mismatches" },
     { id:"settings",    label:"Settings & Backup",   desc:"Data file, lists, restore" },
     { id:"changelog",   label:"What is New",         desc:"Version history and changes" },
   ]},
@@ -2896,6 +2926,15 @@ function ERPApp(){
   const [dieselLogMachines, setDieselLogMachinesState] = useState([]);
   const [settings, setSettingsState] = useState({ gstApiKey:"" });
   const [nameAliases, setNameAliasesState] = useState([]);
+  // v6.67: issue keys the user has explicitly dismissed on the Data Check
+  // tab's bank-mismatch/name-mismatch sections (e.g. "these are genuinely two
+  // different people, stop suggesting it") - see dismissIssueKey in
+  // DataCheckTab. Deliberately the ONLY new persisted state this feature
+  // needs: every issue itself is computed fresh from vendors/reqs/recurring
+  // every time, same as the existing date-check section already does, so a
+  // fixed mismatch simply stops appearing on its own with nothing to resolve
+  // by hand - this Set of keys only remembers what to keep hiding.
+  const [dismissedIssues, setDismissedIssuesState] = useState([]);
   const [company, setCompanyState] = useState(DEFAULT_COMPANY);
   const [lists, setListsState] = useState(DEFAULT_LISTS);
   const [loaded, setLoaded] = useState(false);
@@ -3061,6 +3100,7 @@ function ERPApp(){
     if (data.dieselLogMachines) { setDieselLogMachinesState(data.dieselLogMachines); saveKey("erp:dieselLogMachines", data.dieselLogMachines); }
     if (data.settings) { setSettingsState(data.settings); saveKey("erp:settings", data.settings); }
     if (data.nameAliases) { setNameAliasesState(data.nameAliases); saveKey("erp:nameAliases", data.nameAliases); }
+    if (data.dismissedIssues) { setDismissedIssuesState(data.dismissedIssues); saveKey("erp:dismissedIssues", data.dismissedIssues); }
     if (data.company) { setCompanyState(data.company); saveKey("erp:company", data.company); }
     if (data.lists) { setListsState(data.lists); saveKey("erp:lists", data.lists); }
   }, []);
@@ -3088,6 +3128,7 @@ function ERPApp(){
     setDieselLogPurchasesState(loadKey("erp:dieselLogPurchases", []));
     setDieselLogMachinesState(loadKey("erp:dieselLogMachines", []));
     setNameAliasesState(loadKey("erp:nameAliases", []));
+    setDismissedIssuesState(loadKey("erp:dismissedIssues", []));
     setCompanyState(loadKey("erp:company", DEFAULT_COMPANY));
     setListsState(loadKey("erp:lists", DEFAULT_LISTS));
     setLoaded(true);
@@ -3662,6 +3703,11 @@ function ERPApp(){
     if (!saveKey("erp:nameAliases", next)) showToast("Could not save name aliases", "error");
     markDirty();
   }, [showToast, markDirty]);
+  const setDismissedIssues = useCallback((next) => {
+    setDismissedIssuesState(next);
+    if (!saveKey("erp:dismissedIssues", next)) showToast("Could not save", "error");
+    markDirty();
+  }, [showToast, markDirty]);
   const setSettings = useCallback((next) => {
     setSettingsState(next);
     saveKey("erp:settings", next);
@@ -3951,7 +3997,8 @@ function ERPApp(){
     // is queued unless there's actually something worth the user's
     // attention — no interruption for "nothing new".
     function queueResult(entry){
-      const hasSomethingToReview = entry.toAdd.length > 0 || (entry.toUpdate && entry.toUpdate.length > 0) || (entry.toRemove && entry.toRemove.length > 0);
+      const hasSomethingToReview = entry.toAdd.length > 0 || (entry.toUpdate && entry.toUpdate.length > 0) || (entry.toRemove && entry.toRemove.length > 0)
+        || (entry.newMasterEntries && entry.newMasterEntries.length > 0) || (entry.masterAccountFlags && entry.masterAccountFlags.length > 0);
       if (silent && !hasSomethingToReview) return;
       setSheetPreviewQueue(q => [...q.filter(p => p.kind !== kind), entry]);
     }
@@ -4522,6 +4569,24 @@ function ERPApp(){
     // name is ambiguous or matches nothing, so this never guesses wrong.
     const activeRecurring = (recurring||[]).filter(r => r.active !== false);
 
+    // v6.66: Employee/Vendor/Owner/EXIM master-entry detection, driven by
+    // the sheet's own Category on every row synced (regardless of whether
+    // that row itself turns out to be new, an update, or already in the
+    // app) - see requisitionMasterTarget's own comment for exactly which
+    // Category maps to which ledger. A name with no existing ledger entry
+    // anywhere (whatever ledgerType it's filed under, or none at all) is
+    // proposed once per sync as a new Master entry for the user to tick on
+    // the review screen - never created silently. A name that already has
+    // one is never duplicated; its bank account is only ever compared, never
+    // changed either direction - see accountNumberFlag. Deliberately scoped
+    // to the live Google Sheets sync only, same precedent as v6.63's
+    // "no longer in this sheet" feature - Import from Excel does not get
+    // this (flagged to the user, not silently different).
+    const newMasterEntries = [];
+    const seenMasterNames = new Set();
+    const masterAccountFlags = [];
+    const flaggedMasterIds = new Set();
+
     // v6.39: a row can also be recognised by its Ref No. — checked FIRST,
     // ahead of dupKey. Once assigned, a Ref No. is the one thing that never
     // legitimately changes for a given payment, so if the sheet's Ref No.
@@ -4546,6 +4611,15 @@ function ERPApp(){
       reqs.filter(r => r.refNo).map(r => [String(r.refNo).trim().toLowerCase(), r])
     );
 
+    // v6.67: every requisition actually found in the sheet THIS sync
+    // (matched any way at all - by Ref No., dupKey, or the Date+Site+Amount
+    // soft match), regardless of whether anything needed patching. Used
+    // after this loop to find the opposite: a requisition this app already
+    // tagged as sourced from one of the source(s) being synced right now
+    // that nothing here matched any more - "No longer in this sheet" for
+    // Requisitions/Register, generalising v6.63's Office Master-only check.
+    const matchedThisSyncReq = new Set();
+
     collected.forEach((c, i) => {
       const { out, problems } = mapRowGeneric(c.row, tpl, map);
       if (problems.length) { errors.push({ source:c.source, rowNum:i+2, why:`missing ${problems.join(", ")}` }); return; }
@@ -4553,6 +4627,42 @@ function ERPApp(){
       settleRequisitionDates(out);
       settleTDS(out);
       if (!out.site) out.site = c.source;
+      // v6.67: tag every incoming row with the sheet source it actually came
+      // from - see matchedThisSyncReq above and the backfill into fieldPatch
+      // below, same idea as Expenses' officeMasterSourceId (v6.63).
+      out.reqSyncSourceId = c.sourceId || "";
+
+      // v6.66: see the newMasterEntries/masterAccountFlags comment above.
+      // Runs for every row, independent of whether the requisition itself
+      // ends up new/updated/unchanged.
+      const masterTarget = requisitionMasterTarget(out.category, out.subCategory);
+      if (masterTarget && String(out.name||"").trim()) {
+        const resolvedName = String(resolveAliasName(out.name, nameAliases)||"").trim();
+        const nameKey = resolvedName.toLowerCase();
+        const existingMaster = (vendors||[]).find(v =>
+          String(resolveAliasName(v.name, nameAliases)||"").trim().toLowerCase() === nameKey);
+        if (!existingMaster) {
+          if (!seenMasterNames.has(nameKey)) {
+            seenMasterNames.add(nameKey);
+            newMasterEntries.push({ name: out.name, ledgerType: masterTarget, site: out.site,
+              accNo: out.accNo||"", ifsc: out.ifsc||"", category: out.category||"",
+              // v6.66 Part B: seed Items/Services from whatever Sub-Category
+              // triggered the auto-create, so a brand-new Vendor/Owner/EXIM
+              // entry isn't left blank. Suggestion only - never rewritten
+              // again automatically once the user has it (see Vendor Detail's
+              // live-computed purchase history for the always-fresh view).
+              itemsOrServices: String(out.subCategory||"").trim() });
+          }
+        } else if (!flaggedMasterIds.has(existingMaster.id)) {
+          const flag = accountNumberFlag(existingMaster.accNo, out.accNo, existingMaster.id, vendors);
+          if (flag) {
+            flaggedMasterIds.add(existingMaster.id);
+            masterAccountFlags.push({ vendorId: existingMaster.id, vendorName: existingMaster.name,
+              ledgerType: existingMaster.ledgerType || "Vendor", existingAccNo: existingMaster.accNo || "",
+              incomingAccNo: out.accNo || "", ...flag });
+          }
+        }
+      }
 
       const k = sheetDupKey(out);
       const refKey = out.refNo ? String(out.refNo).trim().toLowerCase() : "";
@@ -4581,6 +4691,7 @@ function ERPApp(){
         if (softCandidates.length === 1) existing = softCandidates[0];
       }
       if (existing) {
+        matchedThisSyncReq.add(existing.id);
         const canPromoteToPaid = out.paymentStatus === "Paid"
           && existing.paymentStatus !== "Paid"
           && existing.paymentStatus !== "On Hold"
@@ -4591,6 +4702,12 @@ function ERPApp(){
           const v = out[f];
           if (v !== "" && v !== undefined && v !== null && String(v) !== String(existing[f] ?? "")) fieldPatch[f] = v;
         });
+        // v6.67: backfill reqSyncSourceId whenever it's missing or stale, so a
+        // requisition synced before this version (or re-matched from a
+        // since-recreated source) still becomes eligible for the "No longer
+        // in this sheet" check below without every old row needing a touch
+        // by hand - same approach as Expenses' v6.63 backfill.
+        if (existing.reqSyncSourceId !== out.reqSyncSourceId) fieldPatch.reqSyncSourceId = out.reqSyncSourceId;
         if (canPromoteToPaid) {
           fieldPatch.paymentStatus = "Paid";
           fieldPatch.paymentDate = out.paymentDate || existing.paymentDate || out.date;
@@ -4625,7 +4742,21 @@ function ERPApp(){
       toAdd.push({ data:out, source:c.source });
     });
 
-    queueResult({ kind, toAdd, toUpdate, duplicates, errors, failures, missing, map, headers, list, fileReport, skippedFiles, seenFiles, notes });
+    // v6.67: "No longer in this sheet" for Requisitions/Register - a
+    // requisition this app already tagged as sourced from one of the
+    // source(s) actually being synced right now, that nothing in this sync's
+    // rows matched. Never auto-removed, same tick-to-confirm review screen
+    // Office Master has used since v6.63 (that UI is already generic across
+    // kinds - this is the first time Requisitions populates it too). A
+    // requisition with no tag at all (typed by hand, imported, or synced
+    // before this field existed and never since re-confirmed) is never a
+    // candidate.
+    const syncedSourceIdsReq = new Set((list||[]).map(sh => sh.id).filter(Boolean));
+    const toRemove = reqs
+      .filter(r => r.reqSyncSourceId && syncedSourceIdsReq.has(r.reqSyncSourceId) && !matchedThisSyncReq.has(r.id))
+      .map(r => ({ existing:r }));
+
+    queueResult({ kind, toAdd, toUpdate, toRemove, duplicates, errors, failures, missing, map, headers, list, fileReport, skippedFiles, seenFiles, notes, newMasterEntries, masterAccountFlags });
   }, [lists, expenses, reqs, recurring, cards, cashTxns, machines, diesel, dieselLog, dieselLogPurchases, dieselLogMachines, vendors, nameAliases]);
 
   const syncSheets = useCallback(async (list, opts) => {
@@ -4735,7 +4866,8 @@ function ERPApp(){
     if (!preview) return;
     const hasUpdates = preview.toUpdate && preview.toUpdate.length > 0;
     const hasRemovals = preview.toRemove && preview.toRemove.length > 0;
-    if (preview.toAdd.length === 0 && !hasUpdates && !hasRemovals) return;
+    const hasNewMasters = preview.newMasterEntries && preview.newMasterEntries.length > 0;
+    if (preview.toAdd.length === 0 && !hasUpdates && !hasRemovals && !hasNewMasters) return;
     const stamp = new Date().toISOString();
 
     // v6.51: rows the person unticked on the "Check before importing" screen
@@ -4754,7 +4886,8 @@ function ERPApp(){
     // other list on this screen starts fully ticked and a tick REMOVES it
     // from what happens; this one has to start empty, on purpose.
     const keptToRemove = (preview.toRemove || []).filter((_, n) => sheetSkip.has("r" + n));
-    if (!keptToAdd.length && !keptToUpdate.length && !keptToRemove.length) {
+    const keptNewMastersCheck = (preview.newMasterEntries || []).filter((_, n) => !sheetSkip.has("m" + n));
+    if (!keptToAdd.length && !keptToUpdate.length && !keptToRemove.length && !keptNewMastersCheck.length) {
       showToast("Nothing is ticked", "error");
       return;
     }
@@ -5100,8 +5233,15 @@ function ERPApp(){
     // v6.38: this is a sheet sync bringing rows IN from Google Sheets, not a
     // live "mark Paid" tap in the app — never auto-push back to Master for it.
     suppressAutoPushRef.current = true;
+    // v6.67: "No longer in this sheet" removal, same opt-in (ticked-to-remove)
+    // rule as Office Master since v6.63 - keptToRemove is already computed
+    // generically above, this is simply the first time Requisitions actually
+    // acts on it.
+    const removeIdsReq = keptToRemove.length ? new Set(keptToRemove.map(r => r.existing.id)) : null;
     setReqs([
-      ...reqs.map(r => updatePatches.has(r.id) ? { ...r, ...updatePatches.get(r.id) } : r),
+      ...reqs
+        .filter(r => !removeIdsReq || !removeIdsReq.has(r.id))
+        .map(r => updatePatches.has(r.id) ? { ...r, ...updatePatches.get(r.id) } : r),
       ...added,
     ]);
     if (recurringUpdates.length) {
@@ -5109,10 +5249,25 @@ function ERPApp(){
     }
 
     const promoted = promoteSalaryLedgers(vendors, added);
-    if (promoted) setVendors(promoted.vendors);
+
+    // v6.66: new Employee/Vendor/Owner/EXIM master entries ticked on the
+    // review screen (default ticked, same convention as toAdd — "m"+n in
+    // sheetSkip excludes one). masterAccountFlags are purely informational
+    // and never produce a commit action here — they're display-only on the
+    // review screen (see SheetSyncTab), since bank account numbers are never
+    // auto-changed either direction.
+    const keptNewMasters = (preview.newMasterEntries || []).filter((_, n) => !sheetSkip.has("m" + n));
+    const newMasterVendors = keptNewMasters.map(m => ({
+      ...emptyVendor, id: uid(), name: m.name, ledgerType: m.ledgerType,
+      sites: m.site ? [m.site] : [], accNo: m.accNo || "", ifsc: m.ifsc || "",
+      category: m.category || "", itemsOrServices: m.itemsOrServices || "",
+    }));
+    const baseVendorsAfterPromotion = promoted ? promoted.vendors : vendors;
+    if (promoted || newMasterVendors.length) setVendors([...baseVendorsAfterPromotion, ...newMasterVendors]);
 
     const L = lists || DEFAULT_LISTS;
-    const nl = { ...L, sites:[...(L.sites||[])], categories:[...(L.categories||[])], subCategories:{...(L.subCategories||{})} };
+    const nl = { ...L, sites:[...(L.sites||[])], categories:[...(L.categories||[])], subCategories:{...(L.subCategories||{})},
+                 ledgerTypes:[...(L.ledgerTypes||DEFAULT_LISTS.ledgerTypes)] };
     added.forEach(d => {
       if (d.site && !nl.sites.includes(d.site)) nl.sites.push(d.site);
       if (d.category && !nl.categories.includes(d.category)) nl.categories.push(d.category);
@@ -5128,7 +5283,9 @@ function ERPApp(){
     const updatedCount = updatePatches.size;
     showToast(`${added.length} requisition(s) brought in`
       + (updatedCount ? ` · ${updatedCount} existing requisition(s) updated` : "")
-      + (recurringUpdates.length ? ` · ${recurringUpdates.length} Rent & EMI item(s) updated` : ""));
+      + (recurringUpdates.length ? ` · ${recurringUpdates.length} Rent & EMI item(s) updated` : "")
+      + (newMasterVendors.length ? ` · ${newMasterVendors.length} master entry(ies) created` : "")
+      + (keptToRemove.length ? ` · ${keptToRemove.length} removed` : ""));
     setSheetPreviewQueue(q => q.slice(1));
   }, [sheetPreviewQueue, sheetSkip, expenses, setExpenses, lists, setLists, sheets, setSheets, showToast, reqs, setReqs, vendors, setVendors, recurring, setRecurring,
       cards, setCards, cashTxns, setCashTxns, machines, setMachines, diesel, setDiesel,
@@ -5354,7 +5511,7 @@ function ERPApp(){
           sheets={sheets} syncSheets={syncSheets} sheetSyncBusy={sheetSyncBusy} />}
         {tab==="categorybreakdown" && <CategoryBreakdownTab reqs={reqs} goTo={navigate} />}
         {tab==="spendsearch" && <SpendSearchTab reqs={reqs} expenses={expenses} cashTxns={cashTxns} cards={cards} showToast={showToast} goTo={navigate} />}
-        {tab==="datacheck" && <DataCheckTab reqs={reqs} setReqs={setReqs} vendors={vendors} setVendors={setVendors} expenses={expenses} setExpenses={setExpenses} lists={lists} setLists={setLists} goTo={navigate} openImport={openImport} showToast={showToast} recurring={recurring} setRecurring={setRecurring} />}
+        {tab==="datacheck" && <DataCheckTab reqs={reqs} setReqs={setReqs} vendors={vendors} setVendors={setVendors} expenses={expenses} setExpenses={setExpenses} lists={lists} setLists={setLists} goTo={navigate} openImport={openImport} showToast={showToast} recurring={recurring} setRecurring={setRecurring} nameAliases={nameAliases} setNameAliases={setNameAliases} dismissedIssues={dismissedIssues} setDismissedIssues={setDismissedIssues} />}
         {tab==="changelog" && <ChangelogTab settings={settings} setSettings={setSettings} goTo={navigate} />}
         {tab==="utilities" && <UtilitiesTab utilities={utilities} setUtilities={setUtilities} cards={cards}
           lists={lists} setLists={setLists} showToast={showToast} goTo={navigate}
@@ -5381,7 +5538,7 @@ function ERPApp(){
         {tab==="receivables" && <ReceivablesTab reqs={reqs} setReqs={setReqs} showToast={showToast} goTo={navigate} />}
         {tab==="payments" && <PaymentRegisterTab reqs={reqs} setReqs={setReqs} vendors={vendors} expenses={expenses} setExpenses={setExpenses} cashTxns={cashTxns} cards={cards} lists={lists} setLists={setLists} showToast={showToast} goTo={navigate} sync={syncProps} recurring={recurring} setRecurring={setRecurring} />}
         {tab==="company" && <CompanyTab company={company} setCompany={setCompany} showToast={showToast} />}
-        {tab==="settings" && <SettingsTab settings={settings} setSettings={setSettings} vendors={vendors} reqs={reqs} recurring={recurring} expenses={expenses} sheets={sheets} cashTxns={cashTxns} cards={cards} machines={machines} diesel={diesel} utilities={utilities} lists={lists} setLists={setLists} showToast={showToast} sync={syncProps} goTo={navigate} />}
+        {tab==="settings" && <SettingsTab settings={settings} setSettings={setSettings} vendors={vendors} reqs={reqs} recurring={recurring} expenses={expenses} sheets={sheets} cashTxns={cashTxns} cards={cards} machines={machines} diesel={diesel} utilities={utilities} lists={lists} setLists={setLists} showToast={showToast} sync={syncProps} goTo={navigate} nameAliases={nameAliases} dismissedIssues={dismissedIssues} />}
       </main>
 
       <div style={{ position:"fixed", bottom:0, left:0, right:0, zIndex:40, background:"rgba(255,255,255,0.92)", backdropFilter:"blur(14px)", WebkitBackdropFilter:"blur(14px)", borderTop:`1px solid ${SAND}` }}>
@@ -6190,6 +6347,11 @@ function VendorForm({ vendor, lists, setLists, onCancel, onSave }){
         <Field label="Category" hint="e.g. Steel, Cement, Labour, Salary, Transport">
           <input style={inputStyle} value={v.category} onChange={e=>set("category",e.target.value)} />
         </Field>
+        {v.ledgerType !== "Employee" && (
+          <Field label="Items/Services" hint="What you buy from them, or the services they provide — your own note, never overwritten automatically">
+            <textarea style={{...inputStyle, resize:"vertical"}} rows={2} value={v.itemsOrServices||""} onChange={e=>set("itemsOrServices",e.target.value)} placeholder="e.g. Cement, TMT bars · or: Tally software support" />
+          </Field>
+        )}
 
         <Field label="Sites" hint="Leave all unticked if this party is common to every site">
           {allSites.length === 0 ? (
@@ -6514,6 +6676,9 @@ function VendorLedger({ vendor, reqs, setReqs, vendors, setVendors, showToast, o
         )}
         <DetailRow label="Category" value={vendor.category} />
         <DetailRow label="Sites" value={(vendor.sites||[]).length ? (vendor.sites||[]).join(", ") : "All sites (common)"} />
+        {vendor.ledgerType !== "Employee" && (
+          <DetailRow label="Items/Services" value={vendor.itemsOrServices} />
+        )}
         {vendor.ledgerType === "Employee" && (
           <React.Fragment>
             <DetailRow label="Emp. Code" value={vendor.empCode} copyable showToast={showToast} />
@@ -6540,6 +6705,51 @@ function VendorLedger({ vendor, reqs, setReqs, vendors, setVendors, showToast, o
         <DetailRow label="A/c No." value={vendor.accNo} copyable showToast={showToast} mono />
         <DetailRow label="IFSC" value={vendor.ifsc} copyable showToast={showToast} mono />
       </div>
+
+      {vendor.ledgerType !== "Employee" && (() => {
+        // v6.66: always computed fresh from the actual requisitions paid to
+        // this ledger - never stored, so it can never go stale the way a
+        // saved description field would. "Items/Services" above is the
+        // user's own editable note; this is simply what's actually happened.
+        const paidRows = rows.filter(r => r.paymentStatus === "Paid" && r.paymentDate);
+        if (!paidRows.length) return null;
+        const subCatCounts = new Map();
+        paidRows.forEach(r => {
+          const label = String(r.subCategory||"").trim() || String(r.description||"").trim();
+          if (!label) return;
+          subCatCounts.set(label, (subCatCounts.get(label)||0) + 1);
+        });
+        const items = [...subCatCounts.entries()].sort((a,b) => b[1]-a[1]);
+        const cutoff = new Date(); cutoff.setFullYear(cutoff.getFullYear()-1);
+        const last12mo = paidRows.filter(r => { const d = new Date(r.paymentDate); return !isNaN(d) && d >= cutoff; }).length;
+        const mostRecent = paidRows.reduce((latest, r) => (!latest || r.paymentDate > latest) ? r.paymentDate : latest, "");
+        const monthsSince = mostRecent ? Math.floor((Date.now() - new Date(mostRecent).getTime()) / (1000*60*60*24*30)) : null;
+        return (
+          <div style={{ background:SURFACE, borderRadius:16, padding:16, marginBottom:16, border:`1px solid ${SAND}` }}>
+            <SectionLabel>Purchase/Service history (live)</SectionLabel>
+            <div style={{ fontSize:12, color:MUTED, marginBottom:10, lineHeight:1.5 }}>
+              Worked out fresh from paid requisitions every time, so it's always current — never a saved note that can go stale.
+            </div>
+            <div style={{ fontSize:13, color:INK, marginBottom:8 }}>
+              <strong>{last12mo}</strong> payment(s) in the last 12 months
+              {mostRecent && <span style={{ color:MUTED }}> · last paid {fmtDate(mostRecent)}
+                {monthsSince !== null && monthsSince >= 3 ? ` (${monthsSince} month(s) ago)` : ""}</span>}
+            </div>
+            {items.length > 0 && (
+              <div>
+                {items.slice(0,10).map(([label,count],i) => (
+                  <div key={i} style={{ display:"flex", justifyContent:"space-between", fontSize:13, color:INK, padding:"4px 0",
+                    borderTop: i? `1px solid ${SAND}`:"none" }}>
+                    <span>{label}</span>
+                    <span style={{ color:MUTED }}>{count}×</span>
+                  </div>
+                ))}
+                {items.length > 10 && <div style={{ fontSize:12, color:MUTED, marginTop:6 }}>…and {items.length-10} more</div>}
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:10, marginBottom:10 }}>
         <BigButton icon="share" label="Share" onClick={()=>shareVendor(vendor)} tone="ink" full />
@@ -12947,6 +13157,12 @@ function SheetSyncTab({ sheets, setSheets, reqs, setReqs, vendors, setVendors, l
             <ReviewRow label="Will also update Rent & EMI"
               value={preview.toAdd.filter(a=>a.data.__recurringMatchId).length} />
           )}
+          {(preview.kind === "requisitions" || preview.kind === "register") && preview.newMasterEntries && preview.newMasterEntries.length > 0 && (
+            <ReviewRow label="New Employee/Vendor/Owner/EXIM master entries" value={preview.newMasterEntries.length} />
+          )}
+          {(preview.kind === "requisitions" || preview.kind === "register") && preview.masterAccountFlags && preview.masterAccountFlags.length > 0 && (
+            <ReviewRow label="Bank account number(s) to review" value={preview.masterAccountFlags.length} />
+          )}
         </div>
 
         {preview.notes && preview.notes.length > 0 && (
@@ -13220,6 +13436,87 @@ function SheetSyncTab({ sheets, setSheets, reqs, setReqs, vendors, setVendors, l
             ))}
           </div>
           ); })()}
+
+        {(preview.kind === "requisitions" || preview.kind === "register") && preview.newMasterEntries && preview.newMasterEntries.length > 0 && (() => {
+          // v6.66: a name paid under a Salary/Rent/Purchase/Service/EXIM
+          // Category with no matching ledger entry anywhere yet - proposed
+          // here, same tick-to-confirm convention as "Will be added" above
+          // (starts fully ticked; untick to leave it out). Never created
+          // silently. Site-wise: only ever the site this very row came in
+          // on - no new sites are ever added to an EXISTING ledger entry by
+          // this feature, only to a brand-new one being created right now.
+          const keptCount = preview.newMasterEntries.filter((_,n)=>!skip.has("m"+n)).length;
+          const allOn = keptCount === preview.newMasterEntries.length;
+          return (
+          <div style={{ background:SURFACE, borderRadius:16, padding:16, marginBottom:16, border:`1.5px solid ${GREEN}` }}>
+            <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", gap:10, marginBottom:6 }}>
+              <div style={{ fontWeight:700, color:GREEN, fontSize:14 }}>
+                New Employee/Vendor/Owner/EXIM master entries ({keptCount} of {preview.newMasterEntries.length} ticked)
+              </div>
+              {preview.newMasterEntries.length > 1 && (
+                <button onClick={()=>setSkip(prev => {
+                    const n = new Set(prev);
+                    if (allOn) preview.newMasterEntries.forEach((_,x)=>n.add("m"+x));
+                    else preview.newMasterEntries.forEach((_,x)=>n.delete("m"+x));
+                    return n;
+                  })}
+                  style={{ fontSize:12.5, fontWeight:700, color:GREEN, background:"none", border:"none", cursor:"pointer", padding:0 }}>
+                  {allOn ? "Untick all" : "Tick all"}
+                </button>
+              )}
+            </div>
+            <div style={{ fontSize:12, color:MUTED, marginBottom:10, lineHeight:1.5 }}>
+              A name found on this Category with no Master ledger entry yet. Tick to create it; untick to leave it out of this sync entirely (you can always add it by hand later).
+            </div>
+            {preview.newMasterEntries.map((m,i) => (
+              <div key={i} onClick={()=>setSkip(prev => {
+                  const n = new Set(prev); n.has("m"+i) ? n.delete("m"+i) : n.add("m"+i); return n;
+                })}
+                style={{ display:"flex", alignItems:"center", gap:10, padding:"7px 0", cursor:"pointer",
+                  borderTop: i? `1px solid ${SAND}`:"none", fontSize:13, color:INK,
+                  opacity: skip.has("m"+i) ? 0.4 : 1, textDecoration: skip.has("m"+i) ? "line-through" : "none" }}>
+                <div style={{ width:19, height:19, borderRadius:5, flexShrink:0,
+                  display:"flex", alignItems:"center", justifyContent:"center",
+                  background: skip.has("m"+i) ? SURFACE : GREEN,
+                  border:`2px solid ${skip.has("m"+i) ? "#C7D0DE" : GREEN}` }}>
+                  {!skip.has("m"+i) && <Icon name="check" size={11} color="#fff" />}
+                </div>
+                <span>
+                  <strong>{m.name}</strong>
+                  <span style={{ color:MUTED }}> · {m.ledgerType} · {m.site}</span>
+                  {m.itemsOrServices && <span style={{ color:MUTED }}> · {m.itemsOrServices}</span>}
+                </span>
+              </div>
+            ))}
+          </div>
+          ); })()}
+
+        {(preview.kind === "requisitions" || preview.kind === "register") && preview.masterAccountFlags && preview.masterAccountFlags.length > 0 && (
+          <div style={{ background:SURFACE, borderRadius:16, padding:16, marginBottom:16, border:`1.5px solid ${AMBER}` }}>
+            <div style={{ fontWeight:700, color:AMBER, fontSize:14, marginBottom:6 }}>
+              Bank account number(s) to review ({preview.masterAccountFlags.length})
+            </div>
+            <div style={{ fontSize:12, color:MUTED, marginBottom:10, lineHeight:1.5 }}>
+              Display only — nothing here is changed automatically, in either direction. Check each one and update Master by hand if the sheet's number is the correct one.
+            </div>
+            {preview.masterAccountFlags.map((f,i) => (
+              <div key={i} style={{ padding:"8px 0", borderTop: i? `1px solid ${SAND}`:"none", fontSize:13, color:INK }}>
+                {f.kind === "collision" ? (
+                  <React.Fragment>
+                    <span style={{ color:RED, fontWeight:700 }}>⚠ Same account number as another ledger entry — </span>
+                    <strong>{f.vendorName}</strong> ({f.ledgerType}) has <span style={{color:MUTED}}>{f.existingAccNo || "no account on file"}</span>,
+                    but the sheet's number for this payment (<span style={{color:MUTED}}>{f.incomingAccNo}</span>) already belongs to <strong>{f.withName}</strong>. Please check carefully before changing anything.
+                  </React.Fragment>
+                ) : (
+                  <React.Fragment>
+                    <strong>{f.vendorName}</strong> ({f.ledgerType}): Master has <span style={{color:MUTED}}>{f.existingAccNo || "no account on file"}</span>,
+                    the sheet shows <span style={{color:MUTED}}>{f.incomingAccNo}</span>. Update Master if the sheet's number is correct.
+                  </React.Fragment>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
 
         {preview.duplicates.length > 0 && (
           <div style={{ background:SURFACE, borderRadius:16, padding:16, marginBottom:16, border:`1.5px solid ${AMBER}` }}>
@@ -17547,6 +17844,112 @@ function resolveAliasName(name, aliases){
   return hit ? hit.to : name;
 }
 
+// v6.66: which Master ledger a Requisition row's Category feeds, if any -
+// decided by Category alone (confirmed deliberately: a Rent payment at the
+// EXIM or Office site still goes to Owner master, not EXIM/skipped, even
+// though EXIM and Office are themselves Site values in this app's data, not
+// Category values). Sub-Category only matters for Salary, since "Salary"
+// the Category is also used for things like an advance against salary that
+// shouldn't necessarily promote someone to Employee on its own.
+function requisitionMasterTarget(category, subCategory){
+  const c = String(category||"").trim().toLowerCase();
+  const sc = String(subCategory||"").trim().toLowerCase();
+  if (c === "salary" && sc === "salary") return "Employee";
+  if (c === "rent") return "Owner";
+  if (c === "purchase" || c === "service") return "Vendor";
+  if (c === "exim") return "EXIM";
+  return null; // "office" and anything else: not handled by this feature
+}
+
+// v6.66: a bank account number is NEVER auto-changed in either direction -
+// this only ever classifies what to show the user. `null` means nothing to
+// flag (blank incoming, or it already matches what Master has on file).
+// "collision" (shown as the louder warning) means the sheet's number
+// already belongs to a DIFFERENT ledger entry entirely - worth a careful
+// look before assuming it's an ordinary bank change. "mismatch" means it
+// differs from Master and doesn't belong to anyone else on file - an
+// ordinary account-change candidate, for the user to decide on.
+function accountNumberFlag(existingAccNo, incomingAccNo, existingId, allVendors){
+  const inc = String(incomingAccNo||"").trim();
+  const have = String(existingAccNo||"").trim();
+  if (!inc || inc === have) return null;
+  const collision = (allVendors||[]).find(v => v.id !== existingId && String(v.accNo||"").trim() && String(v.accNo||"").trim() === inc);
+  if (collision) return { kind:"collision", withName: collision.name, withId: collision.id };
+  // v6.67: a blank Master record with no account on file yet isn't a
+  // mismatch to flag - that's simply a gap being filled in for the first
+  // time, exactly like every other blank field this app fills automatically
+  // on a sync. Only a genuine, already-recorded number that now differs
+  // counts as a mismatch worth the user's attention.
+  if (!have) return null;
+  return { kind:"mismatch" };
+}
+
+// v6.67: same idea as the Requisitions-sync-time check above, but computed
+// live, at rest, from data already in the app - no sync needed to surface
+// it, and a mismatch that's since been corrected (either Master's own
+// accNo, or simply no longer the most recent on-file number) just stops
+// appearing on its own, nothing to separately "resolve". Looks at every
+// ledger entry's linked Requisitions and Rent & EMI items (the only two
+// kinds that carry a per-transaction bank account tied to a vendor) and
+// compares Master's own accNo against whichever one was recorded most
+// recently.
+function vendorBankMismatches(vendors, reqs, recurring){
+  const issues = [];
+  (vendors||[]).forEach(v => {
+    const have = String(v.accNo||"").trim();
+    if (!have) return;
+    const nameKey = String(v.name||"").trim().toLowerCase();
+    const linkedReqs = (reqs||[]).filter(r => (r.vendorId ? r.vendorId === v.id
+      : String(r.name||"").trim().toLowerCase() === nameKey) && String(r.accNo||"").trim());
+    const linkedRecurring = (recurring||[]).filter(r => r.vendorId === v.id && String(r.accNo||"").trim());
+    const candidates = [
+      ...linkedReqs.map(r => ({ accNo:r.accNo, date:r.paymentDate||r.date||"", refNo:r.refNo||"", sourceKind:"requisition" })),
+      ...linkedRecurring.map(r => ({ accNo:r.accNo, date:r.nextDueDate||"", refNo:"", sourceKind:"recurring" })),
+    ].sort((a,b) => String(b.date||"").localeCompare(String(a.date||"")));
+    if (!candidates.length) return;
+    const mostRecent = candidates[0];
+    const inc = String(mostRecent.accNo||"").trim();
+    if (!inc || inc === have) return;
+    const collision = (vendors||[]).find(v2 => v2.id !== v.id && String(v2.accNo||"").trim() && String(v2.accNo||"").trim() === inc);
+    issues.push({ key:`bank:${v.id}:${inc}`, vendorId:v.id, vendorName:v.name, ledgerType:v.ledgerType||"Vendor",
+      existingAccNo:have, incomingAccNo:inc, sourceKind:mostRecent.sourceKind, sourceRef:mostRecent.refNo,
+      kind: collision ? "collision" : "mismatch", withName: collision ? collision.name : "" });
+  });
+  return issues.sort((a,b) => a.vendorName.localeCompare(b.vendorName));
+}
+
+// v6.67: catches two ledger entries (within the SAME list - Vendors,
+// Employees, Owners, whatever) that are likely the same person/party spelled
+// two different ways - the "salaried and a house owner" scenario from v6.62,
+// caught here even without a fresh sync, since it compares the app's own
+// existing data against itself. Reuses the identical Levenshtein-based
+// closeness test findLikelyNameMismatches already uses, just applied within
+// one list instead of between two. A pair already covered by a confirmed
+// alias is never suggested (same as findLikelyNameMismatches).
+function findSelfNameMismatches(entities, aliases){
+  const aliasedFrom = new Set((aliases||[]).map(a => normKey(a.from)));
+  const byKey = new Map();
+  (entities||[]).forEach(e => {
+    const k = normKey(e.name);
+    if (k && !byKey.has(k)) byKey.set(k, e);
+  });
+  const keys = [...byKey.keys()];
+  const suggestions = [];
+  for (let i = 0; i < keys.length; i++) {
+    for (let j = i+1; j < keys.length; j++) {
+      const k1 = keys[i], k2 = keys[j];
+      if (aliasedFrom.has(k1) || aliasedFrom.has(k2)) continue;
+      const dist = levenshtein(k1, k2);
+      const threshold = Math.max(1, Math.min(3, Math.round(Math.max(k1.length, k2.length) / 5)));
+      if (dist > 0 && dist <= threshold) {
+        const a = byKey.get(k1), b = byKey.get(k2);
+        suggestions.push({ aId:a.id, aName:a.name, bId:b.id, bName:b.name, distance:dist });
+      }
+    }
+  }
+  return suggestions.sort((x,y) => x.distance - y.distance);
+}
+
 // v6.34: suggests likely name-mismatch pairs between the app's requisition
 // names and a live list of Master-sheet names, for the user to review and
 // confirm (never auto-applied). Uses a simple Levenshtein edit distance;
@@ -19392,7 +19795,8 @@ function SpendSearchTab({ reqs, expenses, cashTxns, cards, showToast, goTo }){
 // an invalid calendar date, or paid before it was even raised) rather than
 // a real business situation. Tapping a flagged row opens it directly in
 // the normal requisition edit form so the date can be corrected on the spot.
-function DataCheckTab({ reqs, setReqs, vendors, setVendors, expenses, setExpenses, lists, setLists, goTo, openImport, showToast, recurring, setRecurring }){
+function DataCheckTab({ reqs, setReqs, vendors, setVendors, expenses, setExpenses, lists, setLists, goTo, openImport, showToast, recurring, setRecurring,
+  nameAliases, setNameAliases, dismissedIssues, setDismissedIssues }){
   const [editingRow, setEditingRow] = useState(null);
 
   const today = todayStr();
@@ -19402,6 +19806,41 @@ function DataCheckTab({ reqs, setReqs, vendors, setVendors, expenses, setExpense
       .filter(x => x.issues.length > 0)
       .sort((a,b) => String(b.r.date||"").localeCompare(String(a.r.date||"")));
   }, [reqs, today]);
+
+  // v6.67: "whatever it is" mismatch checks the user asked for, each
+  // computed fresh every time from data already in the app - go fix it in
+  // Excel/Master, sync or edit again, and it just stops appearing on its
+  // own, nothing to separately mark resolved. Only a user-dismissed key
+  // ("these are genuinely two different people") is remembered.
+  const dismissedSet = useMemo(() => new Set(dismissedIssues||[]), [dismissedIssues]);
+  function dismissIssue(key){
+    if (dismissedSet.has(key)) return;
+    setDismissedIssues([...(dismissedIssues||[]), key]);
+  }
+
+  const bankIssues = useMemo(() =>
+    vendorBankMismatches(vendors, reqs, recurring).filter(x => !dismissedSet.has(x.key)),
+    [vendors, reqs, recurring, dismissedSet]);
+
+  const selfNameIssues = useMemo(() => {
+    const entities = (vendors||[]).map(v => ({ id:v.id, name:v.name }));
+    return findSelfNameMismatches(entities, nameAliases)
+      .map(s => ({ ...s, key:`selfname:${[s.aId,s.bId].sort().join(":")}` }))
+      .filter(s => !dismissedSet.has(s.key));
+  }, [vendors, nameAliases, dismissedSet]);
+
+  const reqNameIssues = useMemo(() => {
+    const reqNames = [...new Set((reqs||[]).map(r => r.name).filter(Boolean))];
+    const vendorNames = (vendors||[]).map(v => v.name).filter(Boolean);
+    return findLikelyNameMismatches(reqNames, vendorNames, nameAliases)
+      .map(s => ({ ...s, key:`reqname:${normKey(s.from)}:${normKey(s.to)}` }))
+      .filter(s => !dismissedSet.has(s.key));
+  }, [reqs, vendors, nameAliases, dismissedSet]);
+
+  function confirmAlias(from, to){
+    setNameAliases([...(nameAliases||[]).filter(a => normKey(a.from) !== normKey(from)), { id: uid(), from, to }]);
+    showToast(`"${from}" will now be recognised as "${to}"`);
+  }
 
   function exportFlagged(){
     if (flagged.length === 0) return;
@@ -19472,6 +19911,107 @@ function DataCheckTab({ reqs, setReqs, vendors, setVendors, expenses, setExpense
             ))}
           </div>
         </React.Fragment>
+      )}
+
+      <div style={{ marginTop:24, marginBottom:14, background:SURFACE, borderRadius:16, padding:20, border:`1.5px solid ${bankIssues.length ? AMBER : SAND}` }}>
+        <div style={{ display:"flex", alignItems:"center", gap:8, marginBottom:6 }}>
+          <Icon name="alert" size={18} color={bankIssues.length ? AMBER : GREEN} />
+          <div style={{ fontSize:15, fontWeight:700, color:INK }}>
+            {bankIssues.length === 0 ? "No bank account mismatches found" : `${bankIssues.length} bank account number${bankIssues.length===1?"":"s"} to review`}
+          </div>
+        </div>
+        <div style={{ fontSize:12.5, color:MUTED, lineHeight:1.6 }}>
+          Compares every ledger's own Master bank details against whatever was most recently paid against on a
+          Requisition or Rent &amp; EMI item. Nothing is ever changed automatically, in either direction — fix
+          whichever one is wrong, in the app or in Excel, and this clears itself on its own.
+        </div>
+      </div>
+      {bankIssues.length > 0 && (
+        <div style={{ display:"flex", flexDirection:"column", gap:8, marginBottom:14 }}>
+          {bankIssues.map(b => (
+            <div key={b.key} style={{ background:SURFACE, borderRadius:16, padding:14, border:`1.5px solid ${b.kind==="collision"?RED:AMBER}`, boxShadow:SHADOW }}>
+              {b.kind === "collision" ? (
+                <div style={{ fontSize:13, color:INK, lineHeight:1.55 }}>
+                  <span style={{ color:RED, fontWeight:700 }}>⚠ Same account number as another ledger entry — </span>
+                  <strong>{b.vendorName}</strong> ({b.ledgerType}) has <span style={{color:MUTED}}>{b.existingAccNo}</span> on file,
+                  but the most recent {b.sourceKind === "recurring" ? "Rent & EMI item" : "requisition"} for them shows
+                  <span style={{color:MUTED}}> {b.incomingAccNo}</span>, which already belongs to <strong>{b.withName}</strong>.
+                  Worth a careful look before changing anything.
+                </div>
+              ) : (
+                <div style={{ fontSize:13, color:INK, lineHeight:1.55 }}>
+                  <strong>{b.vendorName}</strong> ({b.ledgerType}): Master has <span style={{color:MUTED}}>{b.existingAccNo}</span>,
+                  the most recent {b.sourceKind === "recurring" ? "Rent & EMI item" : "requisition"}{b.sourceRef ? ` (${b.sourceRef})` : ""} shows
+                  <span style={{color:MUTED}}> {b.incomingAccNo}</span>.
+                </div>
+              )}
+              <div style={{ marginTop:8, display:"flex", gap:8 }}>
+                <button onClick={()=>goTo && goTo("vendors")}
+                  style={{ fontSize:12.5, fontWeight:700, color:INK, background:SAND, border:"none", borderRadius:10, padding:"6px 12px", cursor:"pointer" }}>
+                  Open Vendors
+                </button>
+                <button onClick={()=>dismissIssue(b.key)}
+                  style={{ fontSize:12.5, fontWeight:700, color:MUTED, background:"none", border:`1px solid ${SAND}`, borderRadius:10, padding:"6px 12px", cursor:"pointer" }}>
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div style={{ marginTop:10, marginBottom:14, background:SURFACE, borderRadius:16, padding:20, border:`1.5px solid ${(selfNameIssues.length + reqNameIssues.length) ? AMBER : SAND}` }}>
+        <div style={{ display:"flex", alignItems:"center", gap:8, marginBottom:6 }}>
+          <Icon name="alert" size={18} color={(selfNameIssues.length + reqNameIssues.length) ? AMBER : GREEN} />
+          <div style={{ fontSize:15, fontWeight:700, color:INK }}>
+            {(selfNameIssues.length + reqNameIssues.length) === 0 ? "No likely name-spelling mismatches found"
+              : `${selfNameIssues.length + reqNameIssues.length} likely name-spelling mismatch${(selfNameIssues.length + reqNameIssues.length)===1?"":"es"}`}
+          </div>
+        </div>
+        <div style={{ fontSize:12.5, color:MUTED, lineHeight:1.6 }}>
+          Looks for two close-but-not-identical spellings that are likely the same person or party — within your
+          own Vendor/Employee/Owner ledgers, and between a requisition's payee name and your ledgers. Confirm a
+          pair as the same party and every future sync recognises them as one from then on — or dismiss it if
+          they're genuinely two different people.
+        </div>
+      </div>
+      {(selfNameIssues.length + reqNameIssues.length) > 0 && (
+        <div style={{ display:"flex", flexDirection:"column", gap:8, marginBottom:14 }}>
+          {selfNameIssues.map(s => (
+            <div key={s.key} style={{ background:SURFACE, borderRadius:16, padding:14, border:`1.5px solid ${AMBER}`, boxShadow:SHADOW }}>
+              <div style={{ fontSize:13, color:INK, lineHeight:1.55 }}>
+                Two ledger entries that look like the same party: <strong>{s.aName}</strong> and <strong>{s.bName}</strong>
+              </div>
+              <div style={{ marginTop:8, display:"flex", gap:8, flexWrap:"wrap" }}>
+                <button onClick={()=>confirmAlias(s.aName, s.bName)}
+                  style={{ fontSize:12.5, fontWeight:700, color:"#fff", background:GREEN, border:"none", borderRadius:10, padding:"6px 12px", cursor:"pointer" }}>
+                  Same party — confirm
+                </button>
+                <button onClick={()=>dismissIssue(s.key)}
+                  style={{ fontSize:12.5, fontWeight:700, color:MUTED, background:"none", border:`1px solid ${SAND}`, borderRadius:10, padding:"6px 12px", cursor:"pointer" }}>
+                  Different people
+                </button>
+              </div>
+            </div>
+          ))}
+          {reqNameIssues.map(s => (
+            <div key={s.key} style={{ background:SURFACE, borderRadius:16, padding:14, border:`1.5px solid ${AMBER}`, boxShadow:SHADOW }}>
+              <div style={{ fontSize:13, color:INK, lineHeight:1.55 }}>
+                A requisition payee that doesn't exactly match any ledger: <strong>{s.from}</strong> — closest ledger name is <strong>{s.to}</strong>
+              </div>
+              <div style={{ marginTop:8, display:"flex", gap:8, flexWrap:"wrap" }}>
+                <button onClick={()=>confirmAlias(s.from, s.to)}
+                  style={{ fontSize:12.5, fontWeight:700, color:"#fff", background:GREEN, border:"none", borderRadius:10, padding:"6px 12px", cursor:"pointer" }}>
+                  Same party — confirm
+                </button>
+                <button onClick={()=>dismissIssue(s.key)}
+                  style={{ fontSize:12.5, fontWeight:700, color:MUTED, background:"none", border:`1px solid ${SAND}`, borderRadius:10, padding:"6px 12px", cursor:"pointer" }}>
+                  Different people
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
       )}
     </div>
   );
@@ -19784,7 +20324,7 @@ function exportEverything({ vendors, reqs, recurring, expenses, cashTxns, cards,
   showToast(`Exported ${wb.SheetNames.length - 1} sheet(s)`);
 }
 
-function SettingsTab({ settings, setSettings, vendors, reqs, recurring, expenses, sheets, cashTxns, cards, machines, diesel, utilities, lists, setLists, showToast, sync, goTo }){
+function SettingsTab({ settings, setSettings, vendors, reqs, recurring, expenses, sheets, cashTxns, cards, machines, diesel, utilities, lists, setLists, showToast, sync, goTo, nameAliases, dismissedIssues }){
   const [key, setKey] = useState(settings.gstApiKey);
   const { fsSupported, fileHandle, fileName, needsReconnect, dirty, lastSaved, saving,
           connectDataFile, reconnectDataFile, disconnectDataFile, saveToFile, applyRestoredData,
@@ -19795,8 +20335,18 @@ function SettingsTab({ settings, setSettings, vendors, reqs, recurring, expenses
 
   const dataCheckCount = useMemo(() => {
     const today = todayStr();
-    return reqs.filter(r => checkReqDateIssues(r, today).length > 0).length;
-  }, [reqs]);
+    const dismissedSet = new Set(dismissedIssues||[]);
+    const dateIssues = reqs.filter(r => checkReqDateIssues(r, today).length > 0).length;
+    const bankCount = vendorBankMismatches(vendors, reqs, recurring).filter(x => !dismissedSet.has(x.key)).length;
+    const entities = (vendors||[]).map(v => ({ id:v.id, name:v.name }));
+    const selfNameCount = findSelfNameMismatches(entities, nameAliases)
+      .filter(s => !dismissedSet.has(`selfname:${[s.aId,s.bId].sort().join(":")}`)).length;
+    const reqNames = [...new Set((reqs||[]).map(r => r.name).filter(Boolean))];
+    const vendorNames = (vendors||[]).map(v => v.name).filter(Boolean);
+    const reqNameCount = findLikelyNameMismatches(reqNames, vendorNames, nameAliases)
+      .filter(s => !dismissedSet.has(`reqname:${normKey(s.from)}:${normKey(s.to)}`)).length;
+    return dateIssues + bankCount + selfNameCount + reqNameCount;
+  }, [reqs, vendors, recurring, nameAliases, dismissedIssues]);
 
   function saveApiKey(){ setSettings({...settings, gstApiKey:key}); showToast("Settings saved"); }
 
@@ -20007,11 +20557,12 @@ function SettingsTab({ settings, setSettings, vendors, reqs, recurring, expenses
       <div style={{ background:SURFACE, borderRadius:20, padding:20, border:`1px solid ${dataCheckCount ? AMBER : SAND}`, boxShadow:SHADOW }}>
         <SectionLabel>Data Check</SectionLabel>
         <p style={{ fontSize:13, color:MUTED, lineHeight:1.65, marginBottom:14 }}>
-          Scans every requisition for a date that's very likely a typo or import mistake — a
-          future date, an implausible year, or a payment recorded before it was raised.
-          {dataCheckCount > 0 ? ` Currently flags ${dataCheckCount} requisition${dataCheckCount===1?"":"s"}.` : " Nothing flagged right now."}
+          Scans for data that's very likely a typo, a mismatch, or an import mistake — a suspect
+          requisition date, a ledger's bank account number that no longer matches what was most
+          recently paid against it, and two ledger or payee spellings that look like the same party.
+          {dataCheckCount > 0 ? ` Currently flags ${dataCheckCount} item${dataCheckCount===1?"":"s"}.` : " Nothing flagged right now."}
         </p>
-        <BigButton icon="alert" label={dataCheckCount ? `Review ${dataCheckCount} Flagged Requisition${dataCheckCount===1?"":"s"}` : "Open Data Check"}
+        <BigButton icon="alert" label={dataCheckCount ? `Review ${dataCheckCount} Flagged Item${dataCheckCount===1?"":"s"}` : "Open Data Check"}
           onClick={()=>goTo && goTo("datacheck")} tone={dataCheckCount ? "amber" : "ink"} full />
       </div>
 
