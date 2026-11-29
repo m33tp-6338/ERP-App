@@ -52,7 +52,7 @@
 <script type="text/babel" data-presets="react">
 const { useState, useEffect, useCallback, useMemo } = React;
 
-const APP_VERSION = "6.64";
+const APP_VERSION = "6.65";
 
 /* ---------- Google Drive backup ----------
    Paste your own OAuth Client ID below (from Google Cloud Console — see README.md,
@@ -80,6 +80,13 @@ const GOOGLE_DRIVE_APP_ID = "60621934527";
 
 /* Newest first. Add a block each time something changes. */
 const CHANGELOG = [
+  { v:"6.65", date:"2026-11-29", title:"Office Expenses: correcting a description no longer creates a duplicate, and a claim-attached expense actually stops showing \"owed\"", items:[
+    "Reported case: travel/office expenses like \"AMD BLR- DP\" tidied up to \"AMD BLR- Dron Panchal\" kept creating a brand-new duplicate expense instead of updating the original - on both the live Office Master sync and Import from Excel.",
+    "Root cause: unlike Requisitions (fixed in v6.62), Expenses had no fallback that ever dropped Description from its matching test - the exact key AND its only soft-match both still required Description to match, so correcting the description itself always missed both and came in again as new. Fixed the same way as Requisitions: a last-resort match on Paid By (through your confirmed \"Remembered name spellings\") + Amount + Sub-Category, leaving both Description and Date out of it - only trusted when exactly one existing expense fits, so two genuinely different expenses sharing payer+amount+sub-category are never merged by mistake.",
+    "Separate fix, same screen: an expense already linked to a real repayment via \"Attach\" (which sets a claimRef, not a paid-date of its own) was still being counted as \"owed\" everywhere the app checks whether an expense is settled - the \"Spent, not yet claimed\" summary card already knew better, but the individual owed-list, counts, and highlighting did not. Both now agree: paid directly OR attached is settled.",
+    "Not fixed by this: duplicates your edits already created before this version (like the AMD BLR- DP / Dron Panchal pair) are historical records now - this only stops new ones. Those need a manual look: keep the one actually attached to its payment, delete the orphaned duplicate(s).",
+    "Also closed, preventively: Payment Requisitions' Import from Excel never actually got the \"Remembered name spellings\" recognition v6.62's own changelog said it had - only the live Google Sheets sync did. A confirmed name pair (e.g. a corrected \"Y. RAGHU\" -> \"Yedla Raghu\") now matches directly on Import from Excel too, every time, not only when Date+Site+Amount happens to be unique that month.",
+  ]},
   { v:"6.64", date:"2026-11-18", title:"A partner-funded Payment Register entry can now actually be settled - \"owed back\" no longer stays stuck forever", items:[
     "New: Payment Register's \"Paid\" screen now shows an \"Owed to partners\" summary, totalled per partner, for every Paid requisition still funded out of a partner's own pocket. A \"Settle up\" button raises one real repayment requisition for everything currently owed to that partner - mark it Paid once the money's actually gone out, same as any other payment.",
     "Fixed: until now, \"paid by X - owed back\" was driven only by the Paid By field - there was no way anywhere in the app, or in any importable sheet column, to actually clear it once the partner was repaid. It would stay flagged forever, however you tried to settle it. Settle Up fixes that properly: the original requisition(s) now show \"repaid via <ref>\" in green instead, and keep counting as real cost at their own site exactly as before - only the new repayment is excluded from site totals, so the same spend is never counted twice.",
@@ -859,7 +866,14 @@ function partnerPositions(expenses){
   }).sort((a,b) => b.owed - a.owed || b.spent - a.spent);
 }
 
-function expenseSettled(e){ return !!String(e.paidDate || "").trim(); }
+// v6.65: also true once the expense is attached to a payment via claimId —
+// until now this only checked paidDate, so a correctly claim-attached
+// expense (claimId set, no paidDate of its own) still showed "owed" and
+// still counted in every "still to settle" list/count that uses this
+// function, even though partnerPositions() and the row's own claimRef
+// badge both already treated it as settled. One definition, used
+// everywhere, now agrees with both of those.
+function expenseSettled(e){ return !!String(e.paidDate || "").trim() || !!e.claimId; }
 // What to show when the sheet held a range or a month name instead of a date.
 function expenseWhen(e){
   if (e.date) return fmtDate(e.date);
@@ -4168,6 +4182,27 @@ function ERPApp(){
           usedExpense.add(softCandidates[0].id);
           matchedThisSync.add(softCandidates[0].id);
           toUpdate.push({ existing:softCandidates[0], data:out, source:c.source });
+          return;
+        }
+
+        // v6.65: the exact key, the correction key, and the soft match just
+        // above ALL still require Description to match - so correcting the
+        // description itself (a travel/office label tidied up, e.g.
+        // "AMD BLR- DP" -> "AMD BLR- Dron Panchal") missed every one of
+        // them and always landed here as a brand-new duplicate instead of
+        // updating the row it was correcting. Last resort: Paid By
+        // (through nameAliases) + Amount + Sub-Category, with Description
+        // and Date both dropped - same ambiguity safeguard as above, only
+        // trusted when it leaves exactly ONE not-yet-used expense.
+        const softKeyNoDesc = [String(resolveAliasName(out.paidBy, nameAliases)||"").trim().toLowerCase(),
+                                Number(out.amount||0), String(out.subCategory||"").trim().toLowerCase()].join("|");
+        const softNoDescCandidates = (expenses||[]).filter(e => !usedExpense.has(e.id) &&
+          [String(resolveAliasName(e.paidBy, nameAliases)||"").trim().toLowerCase(),
+           Number(e.amount||0), String(e.subCategory||"").trim().toLowerCase()].join("|") === softKeyNoDesc);
+        if (softNoDescCandidates.length === 1) {
+          usedExpense.add(softNoDescCandidates[0].id);
+          matchedThisSync.add(softNoDescCandidates[0].id);
+          toUpdate.push({ existing:softNoDescCandidates[0], data:out, source:c.source });
           return;
         }
 
@@ -15806,7 +15841,15 @@ function ImportTab({ focusKind, clearFocus, presetCardId, vendors, setVendors, r
     }
     const toAdd = [], toUpdate = [], errors = [], duplicates = [];
     const seenRefs = new Set();
-    const existingKeys = new Set((kind === "requisitions" || kind === "register") ? reqs.map(importDupKey) : []);
+    // v6.65: resolved through nameAliases before the key is built, same as
+    // the live Google Sheets sync's sheetDupKey already does — this manual
+    // "Import from Excel" path never got that fix, so a name already
+    // confirmed via "Remembered name spellings" still only matched here by
+    // the ambiguous Date+Site+Amount soft fallback below, never directly.
+    // A no-op whenever nameAliases is empty.
+    const importDupKeyAliased = (r) => importDupKey((nameAliases && nameAliases.length)
+      ? { ...r, name: resolveAliasName(r.name, nameAliases) } : r);
+    const existingKeys = new Set((kind === "requisitions" || kind === "register") ? reqs.map(importDupKeyAliased) : []);
     const seenKeys = new Set();
     const usedSoftReqIds = new Set();   // v6.62: see the name-correction soft match below
     // v6.50: matches an existing expense by Paid By + Amount + Description +
@@ -16060,6 +16103,28 @@ function ImportTab({ focusKind, clearFocus, presetCardId, vendors, setVendors, r
           return;
         }
 
+        // v6.65: the two keys above both still require Description to
+        // match, so correcting the description itself (a label like
+        // "AMD BLR- DP" tidied up to "AMD BLR- Dron Panchal") misses both
+        // and used to always create a brand-new duplicate expense instead
+        // of updating the one it was correcting. Last resort: Paid By
+        // (through nameAliases, same as Vendors/Employees) + Amount +
+        // Sub-Category, with Description and Date both dropped - but only
+        // when that leaves exactly ONE not-yet-used existing expense. Two
+        // real expenses can genuinely share payer+amount+sub-category, so
+        // this never guesses when more than one candidate remains; it
+        // falls through to toAdd exactly as before in that case.
+        const softKeyNoDesc = [String(resolveAliasName(out.paidBy, nameAliases)||"").trim().toLowerCase(),
+                                Number(out.amount||0), String(out.subCategory||"").trim().toLowerCase()].join("|");
+        const softNoDescCandidates = (expenses||[]).filter(e => !usedExpense.has(e.id) &&
+          [String(resolveAliasName(e.paidBy, nameAliases)||"").trim().toLowerCase(),
+           Number(e.amount||0), String(e.subCategory||"").trim().toLowerCase()].join("|") === softKeyNoDesc);
+        if (softNoDescCandidates.length === 1) {
+          usedExpense.add(softNoDescCandidates[0].id);
+          toUpdate.push({ existing:softNoDescCandidates[0], data:out, rowNum:i+offset });
+          return;
+        }
+
         if (seenExpense.has(ek)) { duplicates.push({ data:out, rowNum:i+offset, why:"repeated in this file" }); return; }
         seenExpense.add(ek);
         toAdd.push({ data:out, rowNum:i+offset });
@@ -16211,7 +16276,7 @@ function ImportTab({ focusKind, clearFocus, presetCardId, vendors, setVendors, r
           return;
         }
         if (out.refNo) seenRefs.add(out.refNo.toLowerCase());
-        const k = importDupKey(out);
+        const k = importDupKeyAliased(out);
         if (existingKeys.has(k)) { duplicates.push({ data:out, rowNum:i+offset, why:"already in the app" }); return; }
         if (seenKeys.has(k)) { duplicates.push({ data:out, rowNum:i+offset, why:"repeated in this file" }); return; }
         seenKeys.add(k);
