@@ -52,7 +52,7 @@
 <script type="text/babel" data-presets="react">
 const { useState, useEffect, useCallback, useMemo } = React;
 
-const APP_VERSION = "6.68";
+const APP_VERSION = "6.69";
 
 /* ---------- Google Drive backup ----------
    Paste your own OAuth Client ID below (from Google Cloud Console — see README.md,
@@ -80,6 +80,13 @@ const GOOGLE_DRIVE_APP_ID = "60621934527";
 
 /* Newest first. Add a block each time something changes. */
 const CHANGELOG = [
+  { v:"6.69", date:"2026-11-30", title:"Rent & EMI items now catch up on real payments automatically - instalment counts and due dates, from any entry route, plus a separate Deposits total", items:[
+    "Trigger: a Mahindra Thar vehicle instalment showed 3 real payments in Payment Register but only 2 in its own Rent & EMI \"Payment history\" and instalment count - \"The app shall do this automatically and shift the next payment date too.\" A follow-up showed the same gap on an Owner's monthly rent (Payment history (0) despite a real payment on file), and a third on a Machinery Instalment at a site with a confusingly similar second entry. Also asked for: deposits paid to an owner to be visible too, and name-matching that isn't thrown off by punctuation/initials.",
+    "Root cause: a Rent & EMI item's own Payment history only ever showed requisitions explicitly tagged with that item's id (recurringId) - and only three narrow code paths ever set that tag (the item's own \"Generate Now\" button, the single-item \"mark Paid\" action, and two name-exact-match checks inside the live Google Sheets sync). A payment entered any other way - a manual Add Payment on Payment Register, Import from Excel, or simply added before the matching logic ran - was invisible to this screen no matter how obviously it belonged there, and never advanced the schedule's due date or instalment count either.",
+    "Fixed: Payment history, \"Paid so far\", and the instalment count/due date are now all based on a single, wider match against the real vendor and site (vendorId when both sides have one, same convention as a ledger's own Transaction History; otherwise by name, resolved through Remembered name spellings and tolerant of punctuation/spacing) - not on how the payment arrived. A new reconciliation pass runs automatically whenever Payment Register changes, for any reason, and brings every active item's instalment count and next due date up to what the real data shows - a count only ever moves UP to match real payments found (never down, since it may have been seeded by hand for payments made before the item was tracked here at all), and a due date only ever moves FORWARD past the latest real payment (never back), so it is safe to run silently and automatically every time and can never fight a manual edit.",
+    "New: a payment whose Sub-Category or Description contains the word \"deposit\" is kept out of the regular monthly Payment history and instalment count, and shown instead in its own \"Deposits paid\" total on the item's detail screen - answering \"it shall also show the deposits made\" without a one-off deposit throwing off the recurring schedule's own numbers.",
+    "Not built: a way to merge two Rent & EMI items that turn out to be the same real vehicle/owner (the \"two same sites\" / Venus Batching Plant K vs S report) - you chose to resolve that by giving each its own distinct name per site in Excel going forward, so this release leaves that as a manual, one-off cleanup rather than building an automatic merge tool for it.",
+  ]},
   { v:"6.68", date:"2026-11-30", title:"A ledger's Transaction History can now flag and delete an exact duplicate entry directly, Reassign checks for duplicates before merging, and Data Check catches ledgers that share a bank account number", items:[
     "Trigger: a screenshot of an Employee Master ledger showing 7 transactions where 3 pairs were exact duplicates (same Date, Site, Amount) - \"After i transfer same name employees ledger to one ledger, it creates duplicates and not check the previously entered dates.\" Clarified over several follow-ups: there is only one real employee here (not two people sharing a name) - one specific payment is simply sitting in the ledger twice, and \"also cannot be deleted.\" A second screenshot showed the same underlying problem from another angle: three separate Owner ledgers (\"A M Viswanath\" / \"A.M,Viswanath\" / \"A.M. Vishwanath\"), all one real person, all the same bank account.",
     "Root cause 1, the one actually behind this report: a ledger's own Transaction History screen (VendorLedger) has never had a way to delete a single entry - tapping a row does nothing, and the only bulk action available on a selection was \"Reassign to another ledger.\" The app-wide Delete Requisition button exists, but only on the full requisition editor, reached from Payment Register/Requisitions, not from here - so a duplicate spotted while looking at one ledger had no in-place fix.",
@@ -1588,6 +1595,38 @@ function addInterval(dateStr, frequency){
   else if (frequency==="Half-Yearly") d.setMonth(d.getMonth()+6);
   else if (frequency==="Yearly") d.setFullYear(d.getFullYear()+1);
   return d.toISOString().slice(0,10);
+}
+// v6.69: matches a Rent & EMI item against the real Payment Register entries
+// for the same vendor and site, regardless of how the payment entered the
+// app (Generate Now, a manual Add Payment, Import from Excel, or a live
+// Google Sheets sync) - previously only Generate Now/the single "mark Paid"
+// action, and two narrow sync-side checks, ever linked a payment back to its
+// item (by tagging it with the item's id), so a payment added any other way
+// was invisible to that item's own Payment History no matter how exactly it
+// matched. Matched by vendorId when both sides have one (same convention as
+// VendorLedger's own `rows`), OR by name - resolved through nameAliases, so
+// a confirmed spelling pair works here too, and through normKey so
+// punctuation/initials/spacing differences don't block a match - always
+// also requires the same site, since one vendor can have separate Rent & EMI
+// schedules running at different sites.
+function recurringMatchedReqs(item, reqs, nameAliases){
+  if (!item) return [];
+  const site = normKey(item.site);
+  const itemKey = normKey(resolveAliasName(item.ownerName || item.name || "", nameAliases));
+  return (reqs || []).filter(r => {
+    if (site && normKey(r.site) !== site) return false;
+    const byVendorId = !!item.vendorId && r.vendorId === item.vendorId;
+    const byName = !!itemKey && normKey(resolveAliasName(r.name || "", nameAliases)) === itemKey;
+    return byVendorId || byName;
+  });
+}
+// A matched row that is itself a one-off deposit, not part of the regular
+// recurring schedule - kept out of Payment History/instalment counting and
+// shown in its own Deposits total instead. Identified by the word "deposit"
+// in the Sub-Category or Description, since sub-categories are entirely
+// user-defined text in this app, not a fixed list.
+function isDepositRow(r){
+  return /deposit/i.test(String(r.subCategory||"")) || /deposit/i.test(String(r.description||""));
 }
 function daysUntil(dateStr){
   if (!dateStr) return 9999;
@@ -5337,6 +5376,60 @@ function ERPApp(){
     return () => clearTimeout(t);
   }, [loaded, runAutoSheetSync]);
 
+  // v6.69: keeps every active Rent & EMI item's own instalment count and next
+  // due date caught up with whatever Payment Register actually shows for its
+  // vendor+site - however that payment got there (Generate Now, a manual Add
+  // Payment, Import from Excel, or a live Sheets sync). Previously only
+  // Generate Now/the single mark-Paid action, and two narrow sync-side
+  // checks, ever advanced these, so a payment added any other way left the
+  // schedule stuck (reported: a vehicle instalment with 3 real payments in
+  // Payment Register still showing only 2 in its own Payment history, and an
+  // Owner's rent showing zero despite real payments on file). Runs whenever
+  // the requisition list changes, or a Rent & EMI item is added/removed
+  // (recurring.length, so a brand-new item catches up against payments
+  // already on file) - deliberately NOT on every edit to `recurring`, so this
+  // can never react to its own corrections and loop. A count only ever moves
+  // UP to the real matched total, never down (it may have been seeded by
+  // hand for payments made before this item was tracked in the app at all);
+  // a due date only ever moves FORWARD past the latest matched Paid payment,
+  // never back. Deposit-type payments (see isDepositRow) are excluded here,
+  // same as on the item's own detail screen - they are not part of the
+  // monthly schedule. A no-op the instant everything already agrees.
+  useEffect(() => {
+    if (!recurring.length) return;
+    let changed = false;
+    const next = recurring.map(item => {
+      const matched = recurringMatchedReqs(item, reqs, nameAliases)
+        .filter(r => !isDepositRow(r) && isInRegister(r));
+      if (!matched.length) return item;
+      const matchedCount = matched.length;
+      const lastPaidDate = matched.reduce((mx, r) => {
+        const d = String(r.paymentDate || r.date || "");
+        return d > mx ? d : mx;
+      }, "");
+      let upd = item, touched = false;
+      if (item.installmentsPaid !== "" && matchedCount > Number(item.installmentsPaid || 0)) {
+        upd = { ...upd, installmentsPaid: matchedCount };
+        if (Number(upd.totalInstallments) && matchedCount >= Number(upd.totalInstallments)) upd.active = false;
+        touched = true;
+      }
+      if (lastPaidDate && item.active !== false) {
+        if (item.frequency === "One-time") {
+          if (upd.active !== false) { upd = { ...upd, active:false }; touched = true; }
+        } else if (item.nextDueDate) {
+          let nd = upd.nextDueDate;
+          let guard = 0;
+          while (nd && nd <= lastPaidDate && guard < 600) { nd = addInterval(nd, item.frequency); guard++; }
+          if (nd !== upd.nextDueDate) { upd = { ...upd, nextDueDate: nd }; touched = true; }
+        }
+      }
+      if (touched) { changed = true; return upd; }
+      return item;
+    });
+    if (changed) setRecurring(next);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reqs, recurring.length]);
+
   useEffect(() => {
     if (!driveConnected) return;
     function onVisAutoSync(){
@@ -5512,7 +5605,7 @@ function ERPApp(){
           sheets={sheets} syncSheets={syncSheets} sheetSyncBusy={sheetSyncBusy} />}
         {tab==="requisition" && <RequisitionForm vendors={vendors} setVendors={setVendors} reqs={reqs} setReqs={setReqs} expenses={expenses} setExpenses={setExpenses} lists={lists} setLists={setLists} goTo={navigate} openImport={openImport} showToast={showToast} recurring={recurring} setRecurring={setRecurring} />}
         {tab==="export" && <ExportTab reqs={reqs} setReqs={setReqs} vendors={vendors} setVendors={setVendors} lists={lists} setLists={setLists} expenses={expenses} setExpenses={setExpenses} goTo={navigate} openImport={openImport} showToast={showToast} sheets={sheets} syncSheets={syncSheets} sheetSyncBusy={sheetSyncBusy} recurring={recurring} setRecurring={setRecurring} />}
-        {tab==="recurring" && <RecurringTab vendors={vendors} setVendors={setVendors} recurring={recurring} setRecurring={setRecurring} reqs={reqs} setReqs={setReqs} lists={lists} setLists={setLists} showToast={showToast} goTo={navigate} openImport={openImport}
+        {tab==="recurring" && <RecurringTab vendors={vendors} setVendors={setVendors} recurring={recurring} setRecurring={setRecurring} reqs={reqs} setReqs={setReqs} lists={lists} setLists={setLists} showToast={showToast} goTo={navigate} openImport={openImport} nameAliases={nameAliases}
           sheets={sheets} syncSheets={syncSheets} sheetSyncBusy={sheetSyncBusy} />}
         {tab==="import" && <ImportTab focusKind={importFocus} clearFocus={()=>setImportFocus("")} presetCardId={importCardHint} vendors={vendors} setVendors={setVendors} reqs={reqs} setReqs={setReqsFromImport} recurring={recurring} setRecurring={setRecurring} expenses={expenses} setExpenses={setExpenses} cards={cards} setCards={setCards} cashTxns={cashTxns} setCashTxns={setCashTxns} machines={machines} setMachines={setMachines} diesel={diesel} setDiesel={setDiesel} utilities={utilities} setUtilities={setUtilities} attendance={attendance} setAttendance={setAttendance} lists={lists} setLists={setLists} showToast={showToast} goTo={navigate} nameAliases={nameAliases} />}
         {tab==="fixedcost" && <FixedCostTab recurring={recurring} setRecurring={setRecurring} vendors={vendors} machines={machines} reqs={reqs} setReqs={setReqs} showToast={showToast} goTo={navigate}
@@ -7706,7 +7799,7 @@ function ExportTab({ reqs, setReqs, vendors, setVendors, lists, setLists, expens
 }
 
 /* ================= RECURRING RENTALS & INSTALLMENTS ================= */
-function RecurringTab({ vendors, setVendors, recurring, setRecurring, reqs, setReqs, lists, setLists, showToast, goTo, openImport }){
+function RecurringTab({ vendors, setVendors, recurring, setRecurring, reqs, setReqs, lists, setLists, showToast, goTo, openImport, nameAliases }){
   const [editing, setEditing] = useState(null);
   const [showForm, setShowForm] = useState(false);
   const [openItem, setOpenItem] = useState(null);
@@ -7931,7 +8024,7 @@ function RecurringTab({ vendors, setVendors, recurring, setRecurring, reqs, setR
   if (openItem) {
     const live = recurring.find(r => r.id === openItem.id);
     if (!live) { setOpenItem(null); return null; }
-    return <CommitmentDetail item={live} reqs={reqs} vendors={vendors} showToast={showToast}
+    return <CommitmentDetail item={live} reqs={reqs} vendors={vendors} nameAliases={nameAliases} showToast={showToast}
       onBack={()=>setOpenItem(null)}
       onEdit={()=>{ setOpenItem(null); openEdit(live); }}
       onToggle={()=>toggleActive(live)}
@@ -8212,10 +8305,17 @@ function RecurringTab({ vendors, setVendors, recurring, setRecurring, reqs, setR
   );
 }
 
-function CommitmentDetail({ item, reqs, vendors, onBack, onEdit, onGenerate, onToggle, showToast }){
-  const history = useMemo(() => reqs
-    .filter(r => r.recurringId === item.id)
-    .sort((a,b) => String(b.date||"").localeCompare(String(a.date||""))), [reqs, item.id]);
+function CommitmentDetail({ item, reqs, vendors, nameAliases, onBack, onEdit, onGenerate, onToggle, showToast }){
+  // v6.69: matched against every real Payment Register entry for this vendor
+  // and site (see recurringMatchedReqs) - not only the ones tagged with this
+  // item's own id, so a payment added by any route shows up here. Deposit
+  // rows are split out into their own total below, not mixed into the
+  // regular monthly schedule.
+  const matched = useMemo(() => recurringMatchedReqs(item, reqs, nameAliases)
+    .sort((a,b) => String(b.date||"").localeCompare(String(a.date||""))), [reqs, item, nameAliases]);
+  const history = useMemo(() => matched.filter(r => !isDepositRow(r)), [matched]);
+  const deposits = useMemo(() => matched.filter(r => isDepositRow(r) && isInRegister(r)), [matched]);
+  const depositTotal = deposits.reduce((s,r)=>s+Number(r.paidAmount || r.amount || 0), 0);
 
   const paidRows = history.filter(isInRegister);
   const paidTotal = paidRows.reduce((s,r)=>s+Number(r.paidAmount || r.amount || 0), 0);
@@ -8304,6 +8404,18 @@ function CommitmentDetail({ item, reqs, vendors, onBack, onEdit, onGenerate, onT
           <div style={{ display:"flex", justifyContent:"space-between", fontSize:12, color:MUTED, marginTop:8 }}>
             <span>{pct}% complete</span>
             <span>{remaining} left · ₹{fmtINR(remaining * Number(item.amount||0))} to go</span>
+          </div>
+        </div>
+      )}
+
+      {deposits.length > 0 && (
+        <div style={{ background:SURFACE, borderRadius:18, padding:16, marginBottom:14, border:`1px solid ${SAND}`, boxShadow:SHADOW }}>
+          <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center" }}>
+            <span style={{ fontWeight:700, color:INK, fontSize:14 }}>Deposits paid</span>
+            <span className="num" style={{ fontWeight:700, color:INK }}>₹{fmtINR(depositTotal)}</span>
+          </div>
+          <div style={{ fontSize:11, color:MUTED, marginTop:4 }}>
+            {deposits.length} payment(s) · kept separate from the monthly schedule above
           </div>
         </div>
       )}
