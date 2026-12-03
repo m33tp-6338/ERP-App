@@ -52,7 +52,7 @@
 <script type="text/babel" data-presets="react">
 const { useState, useEffect, useCallback, useMemo } = React;
 
-const APP_VERSION = "6.69";
+const APP_VERSION = "6.71";
 
 /* ---------- Google Drive backup ----------
    Paste your own OAuth Client ID below (from Google Cloud Console — see README.md,
@@ -80,6 +80,18 @@ const GOOGLE_DRIVE_APP_ID = "60621934527";
 
 /* Newest first. Add a block each time something changes. */
 const CHANGELOG = [
+  { v:"6.71", date:"2026-12-01", title:"The Ledgers list now shows an employee's Active/Left status, and its Select-all checkboxes finally do something - Export and Delete are wired up", items:[
+    "Trigger: \"Employees ledger need to display active/ left. there is no option to delete ledgers. ledgers imported from cash expenses were not needed.\"",
+    "What was found: this screen's \"Select all\"/per-row checkboxes have existed for a long time, and bulkDeleteVendors()/bulkExportVendors() - full working functions, including a warning when a ledger being deleted still has requisitions pointing at it - were ALSO already written. Nothing ever rendered a bulk-action bar to actually call them, so selecting ledgers here could never do anything at all - the exact shape of \"there is no option to delete ledgers.\" Separately, the Active/Left/On Leave status pill has only ever shown on the dedicated Employees tab (a separate, filtered view of the same underlying ledger list) - this shared Ledgers list, which mixes every ledger type together, never showed it.",
+    "Fixed: the Ledgers list now shows the same Active/Left/On Leave pill as the Employees tab, on every Employee-type entry. A selection on this screen now shows a real action bar - Export selected (to Excel, already-written logic, now reachable), Delete selected (removes the ledger record(s); any of their past payments stay exactly where they are in Payment Register/Requisitions, same as the existing single-ledger Delete already did - only the ledger wrapper goes, not the money trail), and Clear selection.",
+    "On \"ledgers imported from cash expenses were not needed\": rather than guess at which specific entries you mean and build an auto-detect/auto-remove feature (real risk of guessing wrong on financial ledger data), this release gives you the tool to find and remove them yourself with the new Delete selected - tick the ones that shouldn't be there and remove them in one go. If what you actually want is the app automatically recognising and flagging ledgers that came from a specific source (the way v6.63's Office Master check does), say so and that's a distinct, separate feature worth scoping properly.",
+  ]},
+  { v:"6.70", date:"2026-12-01", title:"Opening a ledger, a requisition, or a Rent & EMI item's own detail screen now remembers where the list was - a back gesture or the Back button returns you there, instead of to the top", items:[
+    "Trigger: \"Whenever i tap an entry and make a gesture to go back, the app goes back to the top again, i want it to stay where it was.\"",
+    "Root cause: opening any of this app's five detail screens (a Vendor/Owner/EXIM Ledger, an Employee Ledger, a Payment Requisition's own detail from either Requisitions or Payment Register, a Rent & EMI item's Commitment detail) has only ever been plain component state - nothing told the BROWSER's own history this happened, unlike goToTab()'s tab switches (v6.58), which already do. A back press/gesture at that point had nothing of its own to pop, so it fell straight through to whichever tab was open BEFORE the current one - skipping past the detail screen and the list underneath it in a single jump, landing you on an earlier tab entirely rather than back on the list you'd actually been scrolled through. This is the exact same class of gap v6.58 fixed for tab switches, just one level deeper, never covered until now.",
+    "Fix: every one of the five list-to-detail screens now goes through three small shared helpers instead of opening/closing its own local state directly. Opening an entry remembers the list's exact scroll position and pushes its own tagged entry onto the browser's history, the same way a tab switch already does. A real back gesture and the in-screen Back button now both run through the identical popstate handler, so they can never behave differently from one another - the button goes through history.back() rather than closing the screen itself. Editing or deleting an entry (which swap straight to a form, not back to the list) close the same bookkeeping without touching browser history, since there's nothing to go \"back\" from in those cases, and are kept from ever being confused with a later, unrelated entry that happens to reopen at the same screen depth.",
+    "Verification: whole file re-parsed clean; all 9 prior regression suites (145 assertions) re-run unchanged and pass; new test_v70_detail_scroll_history.js (14 assertions) exercises the shared open/back/close helpers and the popstate id-comparison logic directly, including the exact stale-entry-left-behind-by-Edit scenario reasoned through above. No live real-device/real-gesture test was performed this session - flagged in the addendum, not glossed over.",
+  ]},
   { v:"6.69", date:"2026-11-30", title:"Rent & EMI items now catch up on real payments automatically - instalment counts and due dates, from any entry route, plus a separate Deposits total", items:[
     "Trigger: a Mahindra Thar vehicle instalment showed 3 real payments in Payment Register but only 2 in its own Rent & EMI \"Payment history\" and instalment count - \"The app shall do this automatically and shift the next payment date too.\" A follow-up showed the same gap on an Owner's monthly rent (Payment history (0) despite a real payment on file), and a third on a Machinery Instalment at a site with a confusingly similar second entry. Also asked for: deposits paid to an owner to be visible too, and name-matching that isn't thrown off by punctuation/initials.",
     "Root cause: a Rent & EMI item's own Payment history only ever showed requisitions explicitly tagged with that item's id (recurringId) - and only three narrow code paths ever set that tag (the item's own \"Generate Now\" button, the single-item \"mark Paid\" action, and two name-exact-match checks inside the live Google Sheets sync). A payment entered any other way - a manual Add Payment on Payment Register, Import from Excel, or simply added before the matching logic ran - was invisible to this screen no matter how obviously it belonged there, and never advanced the schedule's due date or instalment count either.",
@@ -1628,6 +1640,60 @@ function recurringMatchedReqs(item, reqs, nameAliases){
 function isDepositRow(r){
   return /deposit/i.test(String(r.subCategory||"")) || /deposit/i.test(String(r.description||""));
 }
+// v6.70: tapping an entry to open its own detail screen (a vendor's Ledger, a
+// requisition's own detail, a Rent & EMI item's Commitment detail, an
+// employee's Ledger) has only ever been plain component state - nothing told
+// the BROWSER's own history this happened, unlike goToTab()'s tab switches
+// (v6.58) which do. A back press/gesture at that point therefore had nothing
+// of its own to pop and fell straight through to whatever tab-level history
+// entry came before the current tab was opened - skipping past the detail
+// AND the list underneath it in one jump, landing on an earlier tab
+// entirely (the exact same class of bug v6.58 fixed for tab switches, just
+// one level deeper, never covered before). Three small helpers, used by
+// every list->detail pair in the app instead of calling each screen's own
+// setter directly, fix this the same way v6.58 did: by giving "a detail is
+// open" its own tagged, poppable history entry.
+//   openDetailView(setter, item) - call instead of setter(item) when a row is
+//     tapped. Remembers the list's current scroll position and the setter
+//     that closes this detail, then pushes a uniquely-numbered history entry
+//     so a later pop (gesture, hardware back, OR the in-screen Back button
+//     below) can find its way back to this exact list, scrolled to where it
+//     was - not to whatever tab was open before.
+//   goBackDetail(setter) - call from the in-screen "<- Back" button instead
+//     of setter(null). Goes through history.back() so the one shared
+//     popstate handler below (in ERPApp) does the actual closing - the
+//     button and a real back gesture end up running the identical code, so
+//     they can never behave differently from one another.
+//   closeDetailView(setter) - call for a close that ISN'T the user going
+//     back (Edit swaps to its own form; Delete removes the record; the
+//     record a detail was showing no longer exists). Keeps this module's own
+//     bookkeeping in sync without touching browser history - there's
+//     nothing to go "back" from in those cases.
+// A monotonically increasing id (never reused, never reset) is what each
+// pushed entry is tagged with, rather than the stack's own depth, so a stale,
+// never-consumed entry left behind by an Edit/Delete detour can never be
+// mistaken for a different, later-opened detail that happens to sit at the
+// same depth - see the v6.70 addendum for the full reasoning.
+let _detailSeq = 0;
+let _detailStack = [];
+function openDetailView(setter, item){
+  _detailSeq += 1;
+  _detailStack.push({ id:_detailSeq, setter, y: window.scrollY || window.pageYOffset || 0 });
+  try { history.pushState({ erpDetail:_detailSeq }, "", location.href); } catch(e){}
+  setter(item);
+}
+function goBackDetail(setter){
+  const top = _detailStack[_detailStack.length - 1];
+  if (top && top.setter === setter) {
+    try { history.back(); return; } catch(e){}
+  }
+  setter(null);
+}
+function closeDetailView(setter){
+  const top = _detailStack[_detailStack.length - 1];
+  if (top && top.setter === setter) _detailStack.pop();
+  setter(null);
+}
 function daysUntil(dateStr){
   if (!dateStr) return 9999;
   const today = new Date(todayStr() + "T00:00:00");
@@ -3023,6 +3089,27 @@ function ERPApp(){
     const onPopState = (e) => {
       const t = e.state && e.state.erpTab;
       if (t) setTab(t);
+      // v6.70: close whichever list->detail screen(s) openDetailView() pushed
+      // a history entry for, in the SAME popstate this tab-level check above
+      // already runs on - a real back gesture and the in-screen Back button
+      // (which now goes through goBackDetail -> history.back()) both land
+      // here, so they're guaranteed to behave identically. Compares by the
+      // unique id each entry was tagged with, not by stack depth, so a
+      // detail closed earlier via Edit/Delete (closeDetailView, which never
+      // touches browser history) can safely leave a stale, never-popped
+      // entry behind without later being confused for a different detail
+      // that happens to reopen at the same depth.
+      const curId = (e.state && typeof e.state.erpDetail === "number") ? e.state.erpDetail : 0;
+      let restoreY = null;
+      while (_detailStack.length && _detailStack[_detailStack.length - 1].id > curId) {
+        const top = _detailStack.pop();
+        top.setter(null);
+        restoreY = top.y;
+      }
+      if (restoreY !== null) {
+        const y = restoreY;
+        requestAnimationFrame(() => requestAnimationFrame(() => window.scrollTo(0, y)));
+      }
       // v6.61: a back gesture/press only ever moved the underlying tab -
       // the hamburger/"More" navigation drawer (menuOpen) is its own
       // independent open/closed state, anchored to ERPApp itself rather
@@ -6211,11 +6298,11 @@ function VendorsTab({ vendors, setVendors, reqs, setReqs, lists, setLists, showT
   if (ledgerVendor) {
     const live = vendors.find(v => v.id === ledgerVendor.id) || ledgerVendor;
     return <VendorLedger vendor={live} reqs={reqs} setReqs={setReqs} vendors={vendors} setVendors={setVendors} showToast={showToast}
-      onBack={()=>setLedgerVendor(null)}
-      onEdit={()=>{ setLedgerVendor(null); openEdit(live); }}
+      onBack={()=>goBackDetail(setLedgerVendor)}
+      onEdit={()=>{ closeDetailView(setLedgerVendor); openEdit(live); }}
       onDelete={()=>{
         if (!confirm(`Delete "${live.name}"? This cannot be undone.`)) return;
-        deleteVendor(live.id); setLedgerVendor(null);
+        deleteVendor(live.id); closeDetailView(setLedgerVendor);
       }} />;
   }
 
@@ -6331,7 +6418,7 @@ function VendorsTab({ vendors, setVendors, reqs, setReqs, lists, setLists, showT
           <EmptyState text="No ledgers match your search." />
         )}
         <WindowedList items={filtered} rowHeight={130} gap={12} renderRow={v => (
-          <div key={v.id} onClick={()=>setLedgerVendor(v)}
+          <div key={v.id} onClick={()=>openDetailView(setLedgerVendor, v)}
             style={{ background:SURFACE, borderRadius:20, padding:16,
               border:`1.5px solid ${selected.has(v.id) ? AMBER : SAND}`, boxShadow:SHADOW, cursor:"pointer" }}>
             <div style={{ display:"flex", justifyContent:"space-between", alignItems:"flex-start", gap:10 }}>
@@ -6360,6 +6447,18 @@ function VendorsTab({ vendors, setVendors, reqs, setReqs, lists, setLists, showT
                 {v.gstin && <div style={{ fontSize:12, color:MUTED, marginTop:2 }}>GSTIN: {v.gstin}</div>}
                 <div style={{ marginTop:8, display:"flex", flexWrap:"wrap", gap:6 }}>
                   <span style={{ fontSize:12, fontWeight:700, padding:"4px 8px", borderRadius:8, background:INK, color:"#fff" }}>{v.ledgerType || "Vendor"}</span>
+                  {v.ledgerType === "Employee" && (() => {
+                    // v6.71: this shared Ledgers list never showed an employee's
+                    // Active/Left/On Leave status at all - only the dedicated
+                    // Employees tab (a separate, filtered view of the same
+                    // vendors list) did. Same pill, same colours, as that tab.
+                    const st = v.empStatus || "Active";
+                    return (
+                      <span style={{ fontSize:12, fontWeight:700, padding:"4px 8px", borderRadius:8,
+                        background: st==="Active" ? "#E6F7F2" : st==="Left" ? "#FDECEE" : "#EEF0FE",
+                        color: st==="Active" ? GREEN : st==="Left" ? RED : AMBER }}>{st}</span>
+                    );
+                  })()}
                   {v.category && <span style={{ fontSize:12, fontWeight:500, padding:"4px 8px", borderRadius:8, background:SAND, color:INK }}>{v.category}</span>}
                   {(v.sites||[]).length === 0
                     ? <span style={{ fontSize:12, fontWeight:500, padding:"4px 8px", borderRadius:8, background:"#EEF0FE", color:INK }}>All sites</span>
@@ -6379,6 +6478,30 @@ function VendorsTab({ vendors, setVendors, reqs, setReqs, lists, setLists, showT
         )} />
       </div>
 
+      {/* v6.71: "Select all"/per-row checkboxes above have existed on this
+          screen for a long time, and bulkDeleteVendors()/bulkExportVendors()
+          just below them were already fully written - but nothing ever
+          rendered a bulk-action bar to actually call them, so a selection
+          here could never do anything at all. That's the "no option to
+          delete ledgers" gap - fixed by wiring up what was already built,
+          not by adding new deletion logic. */}
+      {selected.size > 0 && (
+        <React.Fragment>
+          <BulkBar count={selected.size} subtitle="ledgers selected" onOptions={()=>setBulkOpen(true)} />
+          {bulkOpen && (
+            <ActionSheet
+              title={`${selected.size} ledger(s) selected`}
+              subtitle="Choose what to do with them"
+              onClose={()=>setBulkOpen(false)}
+              actions={[
+                { label:"Export selected", icon:"share", onPress: ()=>{ setBulkOpen(false); bulkExportVendors(); } },
+                { label:"Delete selected", icon:"trash", danger:true, onPress: ()=>{ setBulkOpen(false); bulkDeleteVendors(); } },
+                { label:"Clear selection", icon:"close", onPress: ()=>{ setBulkOpen(false); setSelected(new Set()); } },
+              ]}
+            />
+          )}
+        </React.Fragment>
+      )}
     </div>
   );
 }
@@ -7594,7 +7717,7 @@ function ExportTab({ reqs, setReqs, vendors, setVendors, lists, setLists, expens
     const copy = { ...r, id: uid(), refNo: nextRefNo(reqs), paymentStatus:"Pending",
       paymentDate:"", paymentMode:"", paidAmount:"", tdsAmount:"", exported:false, createdAt: Date.now() };
     setReqs([...reqs, copy]);
-    setDetailRow(copy);
+    openDetailView(setDetailRow, copy);
     showToast("Duplicated — edit the copy as needed");
   }
 
@@ -7620,10 +7743,10 @@ function ExportTab({ reqs, setReqs, vendors, setVendors, lists, setLists, expens
 
   if (detailRow) {
     const live = reqs.find(r => r.id === detailRow.id);
-    if (!live) { setDetailRow(null); return null; }
+    if (!live) { closeDetailView(setDetailRow); return null; }
     return <RequisitionDetail req={live} vendors={vendors} reqs={reqs} setReqs={setReqs} expenses={expenses} setExpenses={setExpenses} lists={lists} setLists={setLists} goTo={goTo} showToast={showToast} recurring={recurring} setRecurring={setRecurring}
-      onBack={()=>setDetailRow(null)}
-      onEdit={()=>{ setEditingRow(live); setDetailRow(null); }}
+      onBack={()=>goBackDetail(setDetailRow)}
+      onEdit={()=>{ setEditingRow(live); closeDetailView(setDetailRow); }}
       onExport={(r)=>exportRows([r])}
       onDuplicate={duplicate} />;
   }
@@ -7677,7 +7800,7 @@ function ExportTab({ reqs, setReqs, vendors, setVendors, lists, setLists, expens
           </div>
           <div style={{ display:"flex", flexDirection:"column", gap:8, marginBottom: selected.size>0 ? 170 : 100 }}>
             <WindowedList items={filtered} rowHeight={120} gap={8} renderRow={r => (
-              <div key={r.id} onClick={()=>setDetailRow(r)}
+              <div key={r.id} onClick={()=>openDetailView(setDetailRow, r)}
                 style={{ background:SURFACE, borderRadius:16, padding:16, display:"flex", alignItems:"flex-start", gap:12, cursor:"pointer",
                   border:`1.5px solid ${selected.has(r.id)?AMBER:SAND}` }}>
                 <div onClick={(e)=>{ e.stopPropagation(); toggle(r.id); }}
@@ -8023,10 +8146,10 @@ function RecurringTab({ vendors, setVendors, recurring, setRecurring, reqs, setR
 
   if (openItem) {
     const live = recurring.find(r => r.id === openItem.id);
-    if (!live) { setOpenItem(null); return null; }
+    if (!live) { closeDetailView(setOpenItem); return null; }
     return <CommitmentDetail item={live} reqs={reqs} vendors={vendors} nameAliases={nameAliases} showToast={showToast}
-      onBack={()=>setOpenItem(null)}
-      onEdit={()=>{ setOpenItem(null); openEdit(live); }}
+      onBack={()=>goBackDetail(setOpenItem)}
+      onEdit={()=>{ closeDetailView(setOpenItem); openEdit(live); }}
       onToggle={()=>toggleActive(live)}
       onGenerate={()=>generateRequisitionFromRecurring(live, reqs, setReqs, recurring, setRecurring, showToast)} />;
   }
@@ -8188,7 +8311,7 @@ function RecurringTab({ vendors, setVendors, recurring, setRecurring, reqs, setR
           const finished = instalmentDone(item);
           const dueColor = (!item.active || finished) ? "#9AA7BC" : days < 0 ? RED : days <= 3 ? AMBER : GREEN;
           return (
-            <div key={item.id} onClick={()=>setOpenItem(item)}
+            <div key={item.id} onClick={()=>openDetailView(setOpenItem, item)}
               style={{ background:SURFACE, borderRadius:20, padding:16,
                 border:`1.5px solid ${selected.has(item.id) ? AMBER : SAND}`, boxShadow:SHADOW,
                 opacity: item.active ? 1 : 0.6, cursor:"pointer" }}>
@@ -12307,12 +12430,12 @@ function EmployeesTab({ vendors, setVendors, reqs, setReqs, lists, setLists, sho
   if (openEmp) {
     const live = vendors.find(v => v.id === openEmp.id) || openEmp;
     return <VendorLedger vendor={live} reqs={reqs} setReqs={setReqs} vendors={vendors} setVendors={setVendors} showToast={showToast}
-      onBack={()=>setOpenEmp(null)}
-      onEdit={()=>{ setOpenEmp(null); setEditing(live); }}
+      onBack={()=>goBackDetail(setOpenEmp)}
+      onEdit={()=>{ closeDetailView(setOpenEmp); setEditing(live); }}
       onDelete={()=>{
         if (!confirm(`Delete "${live.name}"? This cannot be undone.`)) return;
         setVendors(vendors.filter(v => v.id !== live.id));
-        setOpenEmp(null);
+        closeDetailView(setOpenEmp);
         showToast("Removed");
       }} />;
   }
@@ -12401,7 +12524,7 @@ function EmployeesTab({ vendors, setVendors, reqs, setReqs, lists, setLists, sho
               .reduce((s,r)=>s+Number(r.paidAmount || r.amount || 0), 0);
             const st = v.empStatus || "Active";
             return (
-              <div key={v.id} onClick={()=>setOpenEmp(v)}
+              <div key={v.id} onClick={()=>openDetailView(setOpenEmp, v)}
                 style={{ background:SURFACE, borderRadius:20, padding:16,
                   border:`1.5px solid ${selected.has(v.id) ? AMBER : SAND}`, boxShadow:SHADOW, cursor:"pointer" }}>
                 <div style={{ display:"flex", justifyContent:"space-between", alignItems:"flex-start", gap:10 }}>
@@ -19143,11 +19266,11 @@ function PaymentRegisterTab({ reqs, setReqs, vendors, expenses, setExpenses, cas
 
   if (openReq) {
     const live = reqs.find(r => r.id === openReq.id);
-    if (!live) { setOpenReq(null); return null; }
+    if (!live) { closeDetailView(setOpenReq); return null; }
     return <RequisitionDetail req={live} vendors={vendors} reqs={reqs} setReqs={setReqs}
       expenses={expenses} setExpenses={setExpenses} lists={lists} setLists={setLists} goTo={goTo} showToast={showToast} recurring={recurring} setRecurring={setRecurring}
-      onBack={()=>setOpenReq(null)}
-      onEdit={()=>{ setOpenReq(null); setEditReq(live); }}
+      onBack={()=>goBackDetail(setOpenReq)}
+      onEdit={()=>{ closeDetailView(setOpenReq); setEditReq(live); }}
       onExport={()=>{}} onDuplicate={()=>{}} />;
   }
 
@@ -19530,7 +19653,7 @@ function PaymentRegisterTab({ reqs, setReqs, vendors, expenses, setExpenses, cas
           <SelectAllBar count={selected.size} total={filtered.length}
             onToggleAll={()=>setSelected(selected.size===filtered.length ? new Set() : new Set(filtered.map(r=>r.id)))} />
           <WindowedList items={filtered} rowHeight={150} gap={8} renderRow={r => (
-            <div key={r.id} onClick={()=>setOpenReq(r)}
+            <div key={r.id} onClick={()=>openDetailView(setOpenReq, r)}
               style={{ background:SURFACE, borderRadius:16, padding:14,
                 border:`1.5px solid ${selected.has(r.id) ? AMBER : SAND}`,
                 boxShadow:SHADOW, cursor:"pointer" }}>
