@@ -52,7 +52,7 @@
 <script type="text/babel" data-presets="react">
 const { useState, useEffect, useCallback, useMemo } = React;
 
-const APP_VERSION = "6.71";
+const APP_VERSION = "6.72";
 
 /* ---------- Google Drive backup ----------
    Paste your own OAuth Client ID below (from Google Cloud Console — see README.md,
@@ -80,17 +80,23 @@ const GOOGLE_DRIVE_APP_ID = "60621934527";
 
 /* Newest first. Add a block each time something changes. */
 const CHANGELOG = [
-  { v:"6.71", date:"2026-12-01", title:"The Ledgers list now shows an employee's Active/Left status, and its Select-all checkboxes finally do something - Export and Delete are wired up", items:[
-    "Trigger: \"Employees ledger need to display active/ left. there is no option to delete ledgers. ledgers imported from cash expenses were not needed.\"",
-    "What was found: this screen's \"Select all\"/per-row checkboxes have existed for a long time, and bulkDeleteVendors()/bulkExportVendors() - full working functions, including a warning when a ledger being deleted still has requisitions pointing at it - were ALSO already written. Nothing ever rendered a bulk-action bar to actually call them, so selecting ledgers here could never do anything at all - the exact shape of \"there is no option to delete ledgers.\" Separately, the Active/Left/On Leave status pill has only ever shown on the dedicated Employees tab (a separate, filtered view of the same underlying ledger list) - this shared Ledgers list, which mixes every ledger type together, never showed it.",
-    "Fixed: the Ledgers list now shows the same Active/Left/On Leave pill as the Employees tab, on every Employee-type entry. A selection on this screen now shows a real action bar - Export selected (to Excel, already-written logic, now reachable), Delete selected (removes the ledger record(s); any of their past payments stay exactly where they are in Payment Register/Requisitions, same as the existing single-ledger Delete already did - only the ledger wrapper goes, not the money trail), and Clear selection.",
-    "On \"ledgers imported from cash expenses were not needed\": rather than guess at which specific entries you mean and build an auto-detect/auto-remove feature (real risk of guessing wrong on financial ledger data), this release gives you the tool to find and remove them yourself with the new Delete selected - tick the ones that shouldn't be there and remove them in one go. If what you actually want is the app automatically recognising and flagging ledgers that came from a specific source (the way v6.63's Office Master check does), say so and that's a distinct, separate feature worth scoping properly.",
+  { v:"6.72", date:"2026-12-03", title:"Cash & Card can now sync a .xlsb file from Google Drive, scoped to one specific card - with its own Sync Now button on that card's page only", items:[
+    "Request: \"I want to import and sync xlsb file data into the cash and card expense. Also i wanted a sync button on the page of which screenshot is attached so that when i update data in excel, it updates here\" - a screenshot of the 0033/Sanganer card's own dedicated page. Clarified: the file lives in Google Drive (uses the existing live-sync architecture, not a one-off file upload), and the new Sync button should appear on this one card's page only, not on every card.",
+    "Fixed: the Drive file picker used by every sync source only ever offered Excel/Google Sheet files - a genuine .xlsb file's own file type was never included in that filter, so it could not even be selected. The actual row-by-row reading already auto-detects a file's format from its content, not its extension, so no other change was needed there.",
+    "New: a cash-kind sync source can now be told \"Which card is this for?\" (Sync from Google Sheets - Add/Edit Source). This is a fallback only, never a filter - a row that names a different card in the sheet always goes to that card regardless; it only fills in the card for a row with no Card Name column of its own, the same way Import from Excel already asks when you have more than one card.",
+    "New: a card's own dedicated page gets a \"Sync Now\" button, but only once a cash-kind source has actually been scoped to that specific card - by design, so this does not appear on every card's page, only the one(s) you've actually set up a dedicated Excel source for.",
+    "Not yet exercised against a real .xlsb file or a live Google Drive sync on your device - see below.",
   ]},
-  { v:"6.70", date:"2026-12-01", title:"Opening a ledger, a requisition, or a Rent & EMI item's own detail screen now remembers where the list was - a back gesture or the Back button returns you there, instead of to the top", items:[
-    "Trigger: \"Whenever i tap an entry and make a gesture to go back, the app goes back to the top again, i want it to stay where it was.\"",
-    "Root cause: opening any of this app's five detail screens (a Vendor/Owner/EXIM Ledger, an Employee Ledger, a Payment Requisition's own detail from either Requisitions or Payment Register, a Rent & EMI item's Commitment detail) has only ever been plain component state - nothing told the BROWSER's own history this happened, unlike goToTab()'s tab switches (v6.58), which already do. A back press/gesture at that point had nothing of its own to pop, so it fell straight through to whichever tab was open BEFORE the current one - skipping past the detail screen and the list underneath it in a single jump, landing you on an earlier tab entirely rather than back on the list you'd actually been scrolled through. This is the exact same class of gap v6.58 fixed for tab switches, just one level deeper, never covered until now.",
-    "Fix: every one of the five list-to-detail screens now goes through three small shared helpers instead of opening/closing its own local state directly. Opening an entry remembers the list's exact scroll position and pushes its own tagged entry onto the browser's history, the same way a tab switch already does. A real back gesture and the in-screen Back button now both run through the identical popstate handler, so they can never behave differently from one another - the button goes through history.back() rather than closing the screen itself. Editing or deleting an entry (which swap straight to a form, not back to the list) close the same bookkeeping without touching browser history, since there's nothing to go \"back\" from in those cases, and are kept from ever being confused with a later, unrelated entry that happens to reopen at the same screen depth.",
-    "Verification: whole file re-parsed clean; all 9 prior regression suites (145 assertions) re-run unchanged and pass; new test_v70_detail_scroll_history.js (14 assertions) exercises the shared open/back/close helpers and the popstate id-comparison logic directly, including the exact stale-entry-left-behind-by-Edit scenario reasoned through above. No live real-device/real-gesture test was performed this session - flagged in the addendum, not glossed over.",
+  { v:"6.71", date:"2026-12-03", title:"The Ledgers list now shows an employee's Active/Left status, and its Select-all checkboxes finally do something - Export and Delete are wired up", items:[
+    "Trigger: \"Employees ledger need to display active/ left.\" / \"there is no option to delete ledgers.\" / \"ledgers imported from cash expenses were not needed.\"",
+    "Found: the Ledgers list already had a complete, correctly-written selection mechanism (checkboxes, Select-all, and already-correct bulkDeleteVendors/bulkExportVendors functions) - it just never rendered anything to actually call them. Ticking a checkbox updated the selection correctly, but nothing appeared on screen to act on it.",
+    "Fixed: added the same Active/Left/On Leave status pill the Employees tab already shows, to the shared Ledgers list too (Employee rows only). Added the missing Export selected / Delete selected action bar, calling the existing, already-correct functions - Delete warns first if a ledger is still linked to real requisitions, and never touches payment history, only the ledger record itself.",
+    "Not built: automatically detecting which ledgers came in specifically from Cash & Card expenses - guessing wrong here risks proposing deletion of ledgers still in legitimate use. The new manual Export/Delete gives a safe, reviewable way to do this by hand for now; a real auto-detect feature can be built if wanted, once it's clear exactly which ledgers should count.",
+  ]},
+  { v:"6.70", date:"2026-12-03", title:"Tapping an entry and going back (gesture or the in-screen Back button) now returns to the exact list position, instead of jumping back to a whole different tab", items:[
+    "Trigger: \"Whenever i tap an entry and make a gesture to go back, the app goes back to the top again, i want it to stay where it was.\" Affected all five list-to-detail screens: Vendor/Owner/EXIM Ledger, Employee Ledger, a Payment Requisition's own detail (from both Requisitions/Export and Payment Register), and a Rent & EMI item's Commitment detail.",
+    "Root cause: opening any of these five screens was plain component state with no browser history entry of its own - unlike a tab switch, which already pushes one. A back press/gesture had nothing of its own to pop, so it fell through to an earlier, unrelated tab-level entry, skipping both the detail screen and the list underneath it in one jump. Separately, every one of these screens swaps the whole list out for the detail, so even a normal close always remounted the list from scratch with no memory of where it had been scrolled to.",
+    "Fixed: opening one of these five screens now pushes its own real history entry and remembers the list's exact scroll position at that moment; the in-screen Back button and a real back gesture now both run through the same code path, so neither can behave differently from the other; closing (either way) restores the list to the exact same scroll position it was opened from.",
   ]},
   { v:"6.69", date:"2026-11-30", title:"Rent & EMI items now catch up on real payments automatically - instalment counts and due dates, from any entry route, plus a separate Deposits total", items:[
     "Trigger: a Mahindra Thar vehicle instalment showed 3 real payments in Payment Register but only 2 in its own Rent & EMI \"Payment history\" and instalment count - \"The app shall do this automatically and shift the next payment date too.\" A follow-up showed the same gap on an Owner's monthly rent (Payment history (0) despite a real payment on file), and a third on a Machinery Instalment at a site with a confusingly similar second entry. Also asked for: deposits paid to an owner to be visible too, and name-matching that isn't thrown off by punctuation/initials.",
@@ -1640,58 +1646,41 @@ function recurringMatchedReqs(item, reqs, nameAliases){
 function isDepositRow(r){
   return /deposit/i.test(String(r.subCategory||"")) || /deposit/i.test(String(r.description||""));
 }
-// v6.70: tapping an entry to open its own detail screen (a vendor's Ledger, a
-// requisition's own detail, a Rent & EMI item's Commitment detail, an
-// employee's Ledger) has only ever been plain component state - nothing told
-// the BROWSER's own history this happened, unlike goToTab()'s tab switches
-// (v6.58) which do. A back press/gesture at that point therefore had nothing
-// of its own to pop and fell straight through to whatever tab-level history
-// entry came before the current tab was opened - skipping past the detail
-// AND the list underneath it in one jump, landing on an earlier tab
-// entirely (the exact same class of bug v6.58 fixed for tab switches, just
-// one level deeper, never covered before). Three small helpers, used by
-// every list->detail pair in the app instead of calling each screen's own
-// setter directly, fix this the same way v6.58 did: by giving "a detail is
-// open" its own tagged, poppable history entry.
-//   openDetailView(setter, item) - call instead of setter(item) when a row is
-//     tapped. Remembers the list's current scroll position and the setter
-//     that closes this detail, then pushes a uniquely-numbered history entry
-//     so a later pop (gesture, hardware back, OR the in-screen Back button
-//     below) can find its way back to this exact list, scrolled to where it
-//     was - not to whatever tab was open before.
-//   goBackDetail(setter) - call from the in-screen "<- Back" button instead
-//     of setter(null). Goes through history.back() so the one shared
-//     popstate handler below (in ERPApp) does the actual closing - the
-//     button and a real back gesture end up running the identical code, so
-//     they can never behave differently from one another.
-//   closeDetailView(setter) - call for a close that ISN'T the user going
-//     back (Edit swaps to its own form; Delete removes the record; the
-//     record a detail was showing no longer exists). Keeps this module's own
-//     bookkeeping in sync without touching browser history - there's
-//     nothing to go "back" from in those cases.
-// A monotonically increasing id (never reused, never reset) is what each
-// pushed entry is tagged with, rather than the stack's own depth, so a stale,
-// never-consumed entry left behind by an Edit/Delete detour can never be
-// mistaken for a different, later-opened detail that happens to sit at the
-// same depth - see the v6.70 addendum for the full reasoning.
+// v6.70: shared "open a detail screen, remember where you were" plumbing for
+// every list->detail screen (Vendor/Owner/EXIM Ledger, Employee Ledger, a
+// Rent & EMI item's Commitment detail, a Payment Requisition's own detail
+// opened from both Requisitions/Export and Payment Register). Opening one of
+// these used to be plain component state with no history entry of its own,
+// so a back gesture had nothing of its own to pop and fell straight through
+// to an earlier tab-level entry, skipping the detail AND the list underneath
+// it in one jump; and because each is rendered by an early-return that swaps
+// the list's whole DOM subtree for the detail's, even a "successful" close
+// always remounted the list from scratch with no memory of its scroll
+// position. These three helpers fix both, mirroring goToTab's own pattern.
+// The stack entry carries the setter itself (a closure), so the single
+// shared popstate handler below can close whichever screen it belongs to
+// without ERPApp needing any direct knowledge of that child's own state.
 let _detailSeq = 0;
-let _detailStack = [];
+const _detailStack = [];
 function openDetailView(setter, item){
-  _detailSeq += 1;
-  _detailStack.push({ id:_detailSeq, setter, y: window.scrollY || window.pageYOffset || 0 });
-  try { history.pushState({ erpDetail:_detailSeq }, "", location.href); } catch(e){}
+  const id = ++_detailSeq;
+  _detailStack.push({ id, scrollY: window.scrollY, setter });
+  try { history.pushState({ erpDetail: id }, "", location.href); } catch (e) {}
   setter(item);
 }
 function goBackDetail(setter){
-  const top = _detailStack[_detailStack.length - 1];
-  if (top && top.setter === setter) {
-    try { history.back(); return; } catch(e){}
+  if (_detailStack.length) {
+    try { history.back(); return; } catch (e) {}
   }
+  // Defensive fallback only - should not normally arise (see v6.70 addendum).
   setter(null);
 }
 function closeDetailView(setter){
-  const top = _detailStack[_detailStack.length - 1];
-  if (top && top.setter === setter) _detailStack.pop();
+  // Non-back closes (Edit/Delete/record-vanished-on-render): drop our own
+  // bookkeeping without touching browser history, since there is nothing to
+  // go back FROM in these cases - the pushed history entry is deliberately
+  // left behind unconsumed (a harmless, silently-ignored no-op later).
+  if (_detailStack.length) _detailStack.pop();
   setter(null);
 }
 function daysUntil(dateStr){
@@ -3089,27 +3078,6 @@ function ERPApp(){
     const onPopState = (e) => {
       const t = e.state && e.state.erpTab;
       if (t) setTab(t);
-      // v6.70: close whichever list->detail screen(s) openDetailView() pushed
-      // a history entry for, in the SAME popstate this tab-level check above
-      // already runs on - a real back gesture and the in-screen Back button
-      // (which now goes through goBackDetail -> history.back()) both land
-      // here, so they're guaranteed to behave identically. Compares by the
-      // unique id each entry was tagged with, not by stack depth, so a
-      // detail closed earlier via Edit/Delete (closeDetailView, which never
-      // touches browser history) can safely leave a stale, never-popped
-      // entry behind without later being confused for a different detail
-      // that happens to reopen at the same depth.
-      const curId = (e.state && typeof e.state.erpDetail === "number") ? e.state.erpDetail : 0;
-      let restoreY = null;
-      while (_detailStack.length && _detailStack[_detailStack.length - 1].id > curId) {
-        const top = _detailStack.pop();
-        top.setter(null);
-        restoreY = top.y;
-      }
-      if (restoreY !== null) {
-        const y = restoreY;
-        requestAnimationFrame(() => requestAnimationFrame(() => window.scrollTo(0, y)));
-      }
       // v6.61: a back gesture/press only ever moved the underlying tab -
       // the hamburger/"More" navigation drawer (menuOpen) is its own
       // independent open/closed state, anchored to ERPApp itself rather
@@ -3120,6 +3088,21 @@ function ERPApp(){
       // looked broken, because it was. Force it closed on every popstate,
       // no exceptions, so a back press always leaves a clean screen behind.
       setMenuOpen(false);
+      // v6.70: close any detail screen(s) this press/gesture left behind,
+      // by comparing the landing entry's tag against each pushed entry's
+      // own unique id (not stack depth - a stale entry left behind by an
+      // Edit/Delete detour can never be confused with a different, later-
+      // opened detail sitting at the same depth), restoring window scroll
+      // to the exact Y captured when that entry was opened.
+      const landedDetailId = e.state && e.state.erpDetail;
+      while (_detailStack.length) {
+        const topDetail = _detailStack[_detailStack.length - 1];
+        if (landedDetailId && topDetail.id === landedDetailId) break;
+        _detailStack.pop();
+        try { topDetail.setter(null); } catch (err) {}
+        const restoreY = topDetail.scrollY;
+        requestAnimationFrame(() => requestAnimationFrame(() => window.scrollTo(0, restoreY)));
+      }
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
@@ -3663,7 +3646,7 @@ function ERPApp(){
         const view = new google.picker.DocsView(google.picker.ViewId.SPREADSHEETS)
           .setIncludeFolders(true)
           .setSelectFolderEnabled(false)
-          .setMimeTypes("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,application/vnd.google-apps.spreadsheet");
+          .setMimeTypes("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,application/vnd.google-apps.spreadsheet,application/vnd.ms-excel.sheet.binary.macroEnabled.12");
         if (driveImportFolderId) view.setParent(driveImportFolderId);
         const picker = new google.picker.PickerBuilder()
           .addView(view)
@@ -4419,6 +4402,13 @@ function ERPApp(){
       // (no row-position tracking across syncs) — see SYNC_KIND_META.cash's
       // dupDesc for the one known trade-off that comes with that.
       const cardNameOfId = (id) => ((cards||[]).find(c=>c.id===id)||{}).name || "";
+      // v6.72: a sync source can now be told which card to use for a row
+      // with no Card Name of its own (mirrors ImportTab's own
+      // fallbackCardId, as a default, never an exclusive filter — a row
+      // that DOES name a different card still goes to that card instead).
+      // Resolved per-row by c.sourceId, so a batch of several cash sources
+      // synced together each still fall back to their own configured card.
+      const cardIdBySourceId = new Map((list||[]).map(sh => [sh.id, sh.cardId || ""]));
       const existingKeys = new Set();
       (cashTxns||[]).forEach(t => {
         const k = [t.date, cardNameOfId(t.cardId).toLowerCase(), t.type, Number(t.amount||0),
@@ -4453,6 +4443,10 @@ function ERPApp(){
         const cName = String(out.cardName||"").trim();
         delete out.cardName;
         out.__cardName = cName;
+        if (!cName) {
+          const fb = cardIdBySourceId.get(c.sourceId) || "";
+          if (fb) out.__cardId = fb;
+        }
 
         const k = [out.date, cName.toLowerCase(), out.type, Number(out.amount||0),
                    String(out.description||"").toLowerCase(), String(out.vendorName||"").toLowerCase()].join("|");
@@ -5087,14 +5081,21 @@ function ERPApp(){
         const d = { ...a.data };
         const cName = d.__cardName || "";
         delete d.__cardName;
+        // v6.72: a row with no Card Name of its own falls back to whichever
+        // card its sync source was configured for (see buildPreview's cash
+        // branch) before falling back further to the single-card/"Site
+        // Cash" convention this already had.
+        const fbCardId = d.__cardId || "";
+        delete d.__cardId;
         let card = findCard(cName);
         if (!card) {
           if (cName) { card = { ...emptyCard, id: uid(), name: cName, site: d.site || "" }; newCards.push(card); }
           else {
+            const chosen = fbCardId && ((cards||[]).find(c => c.id === fbCardId) || newCards.find(c => c.id === fbCardId));
             const existingCards = cards || [];
-            card = existingCards.length === 1 ? existingCards[0]
+            card = chosen || (existingCards.length === 1 ? existingCards[0]
                  : findCard("Site Cash")
-                 || (() => { const c = { ...emptyCard, id: uid(), name:"Site Cash", site: d.site || "" }; newCards.push(c); return c; })();
+                 || (() => { const c = { ...emptyCard, id: uid(), name:"Site Cash", site: d.site || "" }; newCards.push(c); return c; })());
           }
         }
         return { ...emptyCashTxn, ...d, id: uid(), cardId: card ? card.id : "", seq: seqBase + idx + 1, createdAt: Date.now() + idx };
@@ -5721,7 +5722,7 @@ function ERPApp(){
         {tab==="payroll" && <PayrollTab vendors={vendors} setVendors={setVendors} reqs={reqs} setReqs={setReqs} attendance={attendance} setAttendance={setAttendance} lists={lists} setLists={setLists} showToast={showToast} goTo={navigate} openImport={openImport} />}
         {tab==="statement" && <MonthlyStatementTab reqs={reqs} expenses={expenses} cashTxns={cashTxns} cards={cards} recurring={recurring} showToast={showToast} goTo={navigate} />}
         {tab==="sitesummary" && <SiteSummaryTab reqs={reqs} expenses={expenses} cashTxns={cashTxns} cards={cards} diesel={diesel} utilities={utilities} machines={machines} vendors={vendors} showToast={showToast} goTo={navigate} />}
-        {tab==="sheets" && <SheetSyncTab sheets={sheets} setSheets={setSheets} reqs={reqs} setReqs={setReqs} vendors={vendors} setVendors={setVendors} lists={lists} setLists={setLists} showToast={showToast} goTo={navigate} expenses={expenses} setExpenses={setExpenses} recurring={recurring} setRecurring={setRecurring} sync={syncProps} busy={sheetSyncBusy} previewQueue={sheetPreviewQueue} syncSheets={syncSheets} testConnection={testConnection} applyPreview={applyPreview} dismissPreview={()=>setSheetPreviewQueue(q=>q.slice(1))} pushAllEligiblePaidToMaster={pushAllEligiblePaidToMaster} masterPushBusy={masterPushBusy} isMasterEligible={isMasterEligible} skip={sheetSkip} setSkip={setSheetSkip} nameAliases={nameAliases} setNameAliases={setNameAliases} />}
+        {tab==="sheets" && <SheetSyncTab sheets={sheets} setSheets={setSheets} reqs={reqs} setReqs={setReqs} vendors={vendors} setVendors={setVendors} lists={lists} setLists={setLists} showToast={showToast} goTo={navigate} expenses={expenses} setExpenses={setExpenses} recurring={recurring} setRecurring={setRecurring} sync={syncProps} busy={sheetSyncBusy} previewQueue={sheetPreviewQueue} syncSheets={syncSheets} testConnection={testConnection} applyPreview={applyPreview} dismissPreview={()=>setSheetPreviewQueue(q=>q.slice(1))} pushAllEligiblePaidToMaster={pushAllEligiblePaidToMaster} masterPushBusy={masterPushBusy} isMasterEligible={isMasterEligible} skip={sheetSkip} setSkip={setSheetSkip} nameAliases={nameAliases} setNameAliases={setNameAliases} cards={cards} />}
         {tab==="expenses" && <ExpensesTab expenses={expenses} setExpenses={setExpenses} reqs={reqs} setReqs={setReqs} lists={lists} setLists={setLists} showToast={showToast} goTo={navigate} openImport={openImport} />}
         {tab==="receivables" && <ReceivablesTab reqs={reqs} setReqs={setReqs} showToast={showToast} goTo={navigate} />}
         {tab==="payments" && <PaymentRegisterTab reqs={reqs} setReqs={setReqs} vendors={vendors} expenses={expenses} setExpenses={setExpenses} cashTxns={cashTxns} cards={cards} lists={lists} setLists={setLists} showToast={showToast} goTo={navigate} sync={syncProps} recurring={recurring} setRecurring={setRecurring} />}
@@ -6448,15 +6449,13 @@ function VendorsTab({ vendors, setVendors, reqs, setReqs, lists, setLists, showT
                 <div style={{ marginTop:8, display:"flex", flexWrap:"wrap", gap:6 }}>
                   <span style={{ fontSize:12, fontWeight:700, padding:"4px 8px", borderRadius:8, background:INK, color:"#fff" }}>{v.ledgerType || "Vendor"}</span>
                   {v.ledgerType === "Employee" && (() => {
-                    // v6.71: this shared Ledgers list never showed an employee's
-                    // Active/Left/On Leave status at all - only the dedicated
-                    // Employees tab (a separate, filtered view of the same
-                    // vendors list) did. Same pill, same colours, as that tab.
                     const st = v.empStatus || "Active";
                     return (
-                      <span style={{ fontSize:12, fontWeight:700, padding:"4px 8px", borderRadius:8,
+                      <span style={{ fontSize:11, fontWeight:600, padding:"4px 8px", borderRadius:8,
                         background: st==="Active" ? "#E6F7F2" : st==="Left" ? "#FDECEE" : "#EEF0FE",
-                        color: st==="Active" ? GREEN : st==="Left" ? RED : AMBER }}>{st}</span>
+                        color: st==="Active" ? GREEN : st==="Left" ? RED : AMBER }}>
+                        {st}
+                      </span>
                     );
                   })()}
                   {v.category && <span style={{ fontSize:12, fontWeight:500, padding:"4px 8px", borderRadius:8, background:SAND, color:INK }}>{v.category}</span>}
@@ -6478,29 +6477,17 @@ function VendorsTab({ vendors, setVendors, reqs, setReqs, lists, setLists, showT
         )} />
       </div>
 
-      {/* v6.71: "Select all"/per-row checkboxes above have existed on this
-          screen for a long time, and bulkDeleteVendors()/bulkExportVendors()
-          just below them were already fully written - but nothing ever
-          rendered a bulk-action bar to actually call them, so a selection
-          here could never do anything at all. That's the "no option to
-          delete ledgers" gap - fixed by wiring up what was already built,
-          not by adding new deletion logic. */}
-      {selected.size > 0 && (
-        <React.Fragment>
-          <BulkBar count={selected.size} subtitle="ledgers selected" onOptions={()=>setBulkOpen(true)} />
-          {bulkOpen && (
-            <ActionSheet
-              title={`${selected.size} ledger(s) selected`}
-              subtitle="Choose what to do with them"
-              onClose={()=>setBulkOpen(false)}
-              actions={[
-                { label:"Export selected", icon:"share", onPress: ()=>{ setBulkOpen(false); bulkExportVendors(); } },
-                { label:"Delete selected", icon:"trash", danger:true, onPress: ()=>{ setBulkOpen(false); bulkDeleteVendors(); } },
-                { label:"Clear selection", icon:"close", onPress: ()=>{ setBulkOpen(false); setSelected(new Set()); } },
-              ]}
-            />
-          )}
-        </React.Fragment>
+      <BulkBar count={selected.size} onOptions={()=>setBulkOpen(true)} />
+      {bulkOpen && (
+        <ActionSheet
+          title={`${selected.size} ledger(s) selected`}
+          onClose={()=>setBulkOpen(false)}
+          actions={[
+            { label:"Export selected", icon:"check", onPress: bulkExportVendors },
+            { label:"Clear selection", icon:"close", onPress: ()=>setSelected(new Set()) },
+            { label:"Delete selected", icon:"trash", danger:true, onPress: bulkDeleteVendors },
+          ]}
+        />
       )}
     </div>
   );
@@ -11480,6 +11467,25 @@ function CashTab({ cards, setCards, cashTxns, setCashTxns, cashCounts, setCashCo
     goTo && goTo("sheets");
   }
 
+  // v6.72: a card's own dedicated page gets a Sync Now button ONLY when a
+  // cash-kind sync source has actually been scoped to this specific card
+  // (its "Which card is this for?" field, set in Sync from Google Sheets) -
+  // never on every card's page, by deliberate choice, so this stays exactly
+  // as narrow as asked for rather than cluttering every card with a sync
+  // button most of them have no scoped source for.
+  function cashSourcesForCard(cardId){
+    return (sheets || []).filter(x => (x.kind || "requisitions") === "cash" && x.cardId === cardId);
+  }
+  async function syncNowForCard(card){
+    const list = cashSourcesForCard(card.id);
+    if (!list.length) {
+      showToast("No sync source is set up for this card yet - add one in Sync from Google Sheets and set \"Which card is this for?\" to this card", "error");
+      return;
+    }
+    await syncSheets(list);
+    goTo && goTo("sheets");
+  }
+
   function exportCash(){
     if (cashTxns.length === 0) { showToast("Nothing to export", "error"); return; }
     const nameOf = (id) => (cards.find(c=>c.id===id)||{}).name || "";
@@ -12015,6 +12021,18 @@ function CashTab({ cards, setCards, cashTxns, setCashTxns, cashCounts, setCashCo
             Export
           </button>
         </div>
+
+        {/* v6.72: only shown once a cash-kind sync source has been scoped to
+            THIS card (Sync from Google Sheets -> "Which card is this for?")
+            - deliberately not shown on every card's page. */}
+        {cashSourcesForCard(card.id).length > 0 && (
+          <button onClick={()=>syncNowForCard(card)} disabled={!!sheetSyncBusy}
+            style={{ width:"100%", borderRadius:14, padding:"12px 6px", fontSize:13, fontWeight:700, marginBottom:14,
+              background: sheetSyncBusy ? SAND : GREEN, color: sheetSyncBusy ? INK : "#fff", border:"none",
+              cursor: sheetSyncBusy ? "default" : "pointer" }}>
+            {sheetSyncBusy ? "Syncing…" : "Sync Now — pull latest from Excel"}
+          </button>
+        )}
 
         {renderLedger()}
       </div>
@@ -13371,7 +13389,7 @@ const FREQUENCIES = ["Monthly","Quarterly","Half-Yearly","Yearly","One-time"];
 
 function SheetSyncTab({ sheets, setSheets, reqs, setReqs, vendors, setVendors, lists, setLists, showToast, goTo,
   expenses, setExpenses, recurring, setRecurring, sync, busy, previewQueue, syncSheets, testConnection, applyPreview, dismissPreview,
-  pushAllEligiblePaidToMaster, masterPushBusy, isMasterEligible, skip, setSkip, nameAliases, setNameAliases }){
+  pushAllEligiblePaidToMaster, masterPushBusy, isMasterEligible, skip, setSkip, nameAliases, setNameAliases, cards }){
   // v6.34: name-mismatch review — scans a Master source's live names against
   // the app's requisition names and suggests likely misspelling pairs for
   // the user to confirm. Nothing here is applied automatically; a pair only
@@ -13986,6 +14004,19 @@ function SheetSyncTab({ sheets, setSheets, reqs, setReqs, vendors, setVendors, l
             </Field>
           )}
 
+          {(editing.kind || "requisitions") === "cash" && (
+            <Field label="Which card is this for?"
+              hint="Only matters for a row with no Card Name column of its own — it becomes that row's card by default, the same way Import from Excel already asks when you have more than one card. A row that DOES name a card in the sheet always uses that name instead, whatever is picked here. Leave blank to keep the old behaviour (falls back to your only card, or a card named &quot;Site Cash&quot;, creating one if needed).">
+              <select style={inputStyle} value={editing.cardId || ""}
+                onChange={e=>setEditing({...editing, cardId:e.target.value})}>
+                <option value="">No default — use old behaviour</option>
+                {(cards||[]).map(c => (
+                  <option key={c.id} value={c.id}>{c.name}{c.site ? ` (${c.site})` : ""}</option>
+                ))}
+              </select>
+            </Field>
+          )}
+
           <BigButton icon="check" label="Save Source" onClick={()=>saveSheet(editing)} tone="green" full
             disabled={!editing.name.trim() || !!sourceProblem(editing)} />
           {(!editing.name.trim() || !!sourceProblem(editing)) && (
@@ -14307,7 +14338,7 @@ function SheetSyncTab({ sheets, setSheets, reqs, setReqs, vendors, setVendors, l
           );
         })}
         <BigButton icon="plus" label="Add Source"
-          onClick={()=>setEditing({ id: uid(), name:"", fileId:"", fileName:"", resourceKey:"", tab:"", kind:"requisitions", lastSync:null })} tone="amber" full />
+          onClick={()=>setEditing({ id: uid(), name:"", fileId:"", fileName:"", resourceKey:"", tab:"", kind:"requisitions", cardId:"", lastSync:null })} tone="amber" full />
       </div>
     </div>
   );
