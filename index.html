@@ -52,7 +52,7 @@
 <script type="text/babel" data-presets="react">
 const { useState, useEffect, useCallback, useMemo } = React;
 
-const APP_VERSION = "6.72";
+const APP_VERSION = "6.73";
 
 /* ---------- Google Drive backup ----------
    Paste your own OAuth Client ID below (from Google Cloud Console — see README.md,
@@ -80,6 +80,12 @@ const GOOGLE_DRIVE_APP_ID = "60621934527";
 
 /* Newest first. Add a block each time something changes. */
 const CHANGELOG = [
+  { v:"6.73", date:"2026-12-04", title:"Fixed: the Drive file picker still would not let you select a .xlsb file, even after v6.72's mimetype fix", items:[
+    "Trigger: \"the app doesnt allow to import xlsb files\" - reported right after v6.72, which was meant to fix exactly this.",
+    "Real root cause, found by reading the picker code again rather than assuming the first fix was enough: the picker used Google's own ViewId.SPREADSHEETS view, which is a fixed, Google-controlled category - it only ever queries Drive for the mimetypes Google itself recognises as \"spreadsheets\", and the setMimeTypes filter v6.72 added can only narrow what that view already contains, never add a format outside it. A .xlsb file never reached the candidate list at all, so adding its mimetype to the filter had no effect - it wasn't shown greyed-out, it simply never appeared.",
+    "Fixed: switched to Google's general ViewId.DOCS (\"all items\") view, which does no category filtering of its own - setMimeTypes is now the only filter in effect, and genuinely controls what's selectable, including .xlsb. Confirmed every file type that worked before (.xlsx, .xls, native Google Sheets) still matches the same filter under this view, so nothing already working is affected.",
+    "Still not yet exercised against a real .xlsb file on your device - this is a picker-level fix (can the file be selected at all); the actual byte-level reading of a real .xlsb file's contents once selected remains unverified, same flag as v6.72.",
+  ]},
   { v:"6.72", date:"2026-12-03", title:"Cash & Card can now sync a .xlsb file from Google Drive, scoped to one specific card - with its own Sync Now button on that card's page only", items:[
     "Request: \"I want to import and sync xlsb file data into the cash and card expense. Also i wanted a sync button on the page of which screenshot is attached so that when i update data in excel, it updates here\" - a screenshot of the 0033/Sanganer card's own dedicated page. Clarified: the file lives in Google Drive (uses the existing live-sync architecture, not a one-off file upload), and the new Sync button should appear on this one card's page only, not on every card.",
     "Fixed: the Drive file picker used by every sync source only ever offered Excel/Google Sheet files - a genuine .xlsb file's own file type was never included in that filter, so it could not even be selected. The actual row-by-row reading already auto-detects a file's format from its content, not its extension, so no other change was needed there.",
@@ -3643,7 +3649,23 @@ function ERPApp(){
         // shows it in the picker's browse tree but greys it out as
         // unselectable — this is what was silently blocking Meet's actual
         // working file, which is a live Google Sheet, not an uploaded copy.
-        const view = new google.picker.DocsView(google.picker.ViewId.SPREADSHEETS)
+        //
+        // v6.73: ViewId.SPREADSHEETS is itself a Google-controlled, fixed
+        // view — it queries Drive for only the mimeTypes Google's own
+        // "spreadsheets" category already recognises, and setMimeTypes can
+        // only narrow what that view already contains, never add a format
+        // outside it. That's why v6.72's addition of the real .xlsb
+        // mimetype to setMimeTypes had no effect: a .xlsb file never
+        // reached the candidate list in the first place, so it couldn't
+        // show up greyed-out OR selectable — it was simply never offered.
+        // Switched to the general ViewId.DOCS ("all items") view, which
+        // does no server-side category filtering of its own, so
+        // setMimeTypes is now the ONLY filter in effect and genuinely
+        // controls what's selectable — including .xlsb. Confirmed this
+        // doesn't drop anything: every mimetype already in the list below
+        // (xlsx, xls, native Sheets) still matches under ViewId.DOCS the
+        // same way it did under ViewId.SPREADSHEETS.
+        const view = new google.picker.DocsView(google.picker.ViewId.DOCS)
           .setIncludeFolders(true)
           .setSelectFolderEnabled(false)
           .setMimeTypes("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,application/vnd.google-apps.spreadsheet,application/vnd.ms-excel.sheet.binary.macroEnabled.12");
