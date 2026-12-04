@@ -52,7 +52,7 @@
 <script type="text/babel" data-presets="react">
 const { useState, useEffect, useCallback, useMemo } = React;
 
-const APP_VERSION = "6.73";
+const APP_VERSION = "6.74";
 
 /* ---------- Google Drive backup ----------
    Paste your own OAuth Client ID below (from Google Cloud Console — see README.md,
@@ -80,6 +80,14 @@ const GOOGLE_DRIVE_APP_ID = "60621934527";
 
 /* Newest first. Add a block each time something changes. */
 const CHANGELOG = [
+  { v:"6.74", date:"2026-12-04", title:"Amount After TDS now counts everywhere, and Cash & Card sync reads cash books like Cashbook JPS", items:[
+    "TDS: wherever a requisition has an Amount After TDS, that net figure is now what is counted and shown - To Pay, Pending, Approved and On Hold totals, Requests and Payments lists, vendor ledgers (payable/on hold), partner dues, Site Summary, Monthly Statement (raised, outstanding, by site/category/mode), Overview charts and selection totals. The billed Amount still shows underneath as \"Billed ₹X · TDS ₹Y deducted\", and Excel exports keep their separate Amount / Amount After TDS columns.",
+    "Fixed: marking several To Pay requisitions as paid in one go replaced the net-of-TDS figure with the full billed Amount. It now keeps the Amount After TDS.",
+    "Fixed: filling in (or correcting) Amount After TDS in the sheet after a row was already in the app never reached that row. A resync now updates it - but never overwrites a part payment you recorded by hand.",
+    "Cash & Card sync: column headings like \"Debit (Cashout)\" and \"Credit (Cash In)\" are now recognised (previously every row failed with \"no amount, debit or credit on this row\"). Headings that sit below a title row are also found automatically.",
+    "Cash & Card sync: Excel short dates (shown as 3/11/26 in the file) were read day-first, so 11 March became 3 November and 14 March an impossible date. They are now read exactly. Any entry already synced with swapped dates is still recognised, so it is not added twice.",
+    "Cash & Card sync: rows with no Card column that go to the source's \"Which card is this for?\" card were never recognised as already synced, so every Sync offered the whole sheet again. Fixed - entries already in the app stay exactly as they are and only new rows are added. Blank rows (running-balance formulas carried down, a pivot table beside the data) are skipped quietly.",
+  ]},
   { v:"6.73", date:"2026-12-04", title:"Fixed: the Drive file picker still would not let you select a .xlsb file, even after v6.72's mimetype fix", items:[
     "Trigger: \"the app doesnt allow to import xlsb files\" - reported right after v6.72, which was meant to fix exactly this.",
     "Real root cause, found by reading the picker code again rather than assuming the first fix was enough: the picker used Google's own ViewId.SPREADSHEETS view, which is a fixed, Google-controlled category - it only ever queries Drive for the mimetypes Google itself recognises as \"spreadsheets\", and the setMimeTypes filter v6.72 added can only narrow what that view already contains, never add a format outside it. A .xlsb file never reached the candidate list at all, so adding its mimetype to the filter had no effect - it wasn't shown greyed-out, it simply never appeared.",
@@ -2055,7 +2063,7 @@ const GOOGLE_SHORTCUT_MIME = "application/vnd.google-apps.shortcut";
 function resourceKeyHeader(fileId, resourceKey){
   return resourceKey ? { "X-Goog-Drive-Resource-Keys": `${fileId}/${resourceKey}` } : undefined;
 }
-async function driveReadFileById(fileId, token, tabHint, resourceKey, raw){
+async function driveReadFileById(fileId, token, tabHint, resourceKey, raw, syncKind){
   if (!fileId) throw new Error("No file has been chosen for this source yet — edit it and tap Choose file.");
   // supportsAllDrives=true matters specifically when the picked file lives
   // inside a Google Shared Drive (a "Team Drive") rather than the user's own
@@ -2107,7 +2115,7 @@ async function driveReadFileById(fileId, token, tabHint, resourceKey, raw){
   const buf = await fileRes.arrayBuffer();
   let wb;
   try {
-    wb = XLSX.read(buf, { type: "array", cellDates: false });
+    wb = XLSX.read(buf, syncKind === "cash" ? { type: "array", cellDates: false, dateNF: "yyyy-mm-dd" } : { type: "array", cellDates: false });
   } catch (e) {
     throw new Error(isGoogleSheet
       ? `"${meta.name}" could not be read back after Google converted it to Excel format — this is usually temporary, try Sync now again.`
@@ -2131,7 +2139,34 @@ async function driveReadFileById(fileId, token, tabHint, resourceKey, raw){
   // written specifically to consume raw:true's exact numbers and Excel
   // serial dates. Never flip this default for the other kinds without the
   // same care taken there.
-  const rows = XLSX.utils.sheet_to_json(ws, { defval: "", raw: !!raw });
+  // v6.74: Excel's built-in short-date cells come out of SheetJS as US
+  // "m/d/yy" text (11 Mar 2026 -> "3/11/26"), which excelToDateStr reads
+  // day-first - swapping day and month, or giving an impossible month 14.
+  // Cash sources now ask for those cells as yyyy-mm-dd instead, which is
+  // unambiguous. Other kinds are left exactly as they were.
+  const readOpts = syncKind === "cash" ? { defval: "", raw: !!raw, dateNF: "yyyy-mm-dd" } : { defval: "", raw: !!raw };
+  let rows = XLSX.utils.sheet_to_json(ws, readOpts);
+  // v6.74: a cash book often has a title/opening-balance line (or a few)
+  // above its real column headings. Reading row 1 as the headings then left
+  // Debit/Credit unmatched and every row failed "no amount, debit or credit".
+  // Cash sources only: look through the first 30 rows for the row that
+  // matches the most Cash & Card column names, and read from there when it
+  // beats row 1. A sheet whose headings already sit in row 1 reads exactly
+  // as before.
+  if (syncKind === "cash" && ws["!ref"]) {
+    const grid = XLSX.utils.sheet_to_json(ws, { header:1, defval:"", raw:false, blankrows:true });
+    const cand = CASH_TEMPLATE.map(f => new Set(f.headers.map(normKey)));
+    const score = (row) => cand.reduce((n, set) => n + ((row||[]).some(c => set.has(normKey(c))) ? 1 : 0), 0);
+    let best = 0, bestScore = score(grid[0]);
+    for (let i = 1; i < Math.min(30, grid.length); i++) {
+      const sc = score(grid[i]);
+      if (sc > bestScore) { best = i; bestScore = sc; }
+    }
+    if (best > 0 && bestScore >= 2) {
+      const start = XLSX.utils.decode_range(ws["!ref"]).s.r;
+      rows = XLSX.utils.sheet_to_json(ws, { ...readOpts, range: start + best });
+    }
+  }
   return { ok: true, sheet: sheetName, rows, fileName: meta.name, modifiedTime: meta.modifiedTime };
 }
 
@@ -4444,6 +4479,11 @@ function ERPApp(){
         if (problems.length) { errors.push({ source:c.source, rowNum:i+2, why:`missing ${problems.join(", ")}` }); return; }
 
         const dr = Number(out.debit || 0), cr = Number(out.credit || 0);
+        // v6.74: a row with no date, no money and no text at all is a blank
+        // line, a running-balance formula carried down past the last entry, or
+        // part of a pivot table beside the data - not a problem to report.
+        if (!dr && !cr && !Number(out.amount) && !out.date
+            && !String(out.description||"").trim() && !String(out.vendorName||"").trim()) return;
         delete out.debit; delete out.credit;
         delete out.sheetBalance; delete out.srNo;
         if (out.voucherNo && !out.billNo) out.billNo = out.voucherNo;
@@ -4470,9 +4510,21 @@ function ERPApp(){
           if (fb) out.__cardId = fb;
         }
 
-        const k = [out.date, cName.toLowerCase(), out.type, Number(out.amount||0),
+        // v6.74: a row with no Card column of its own goes to the source's
+        // "Which card is this for?" card (v6.72) - compare it under THAT
+        // card's name, the same name an already-synced copy is stored under.
+        // Comparing a blank name meant no row ever matched, so every Sync
+        // offered the whole sheet again.
+        const keyCard = cName || (out.__cardId ? cardNameOfId(out.__cardId) : "");
+        const k = [out.date, keyCard.toLowerCase(), out.type, Number(out.amount||0),
                    String(out.description||"").toLowerCase(), String(out.vendorName||"").toLowerCase()].join("|");
         if (existingKeys.has(k)) { duplicates.push({ data:out, source:c.source, why:"already in the app" }); return; }
+        // v6.74: before this version a short-date cell was read with day and
+        // month swapped (see driveReadFileById). A row synced back then is the
+        // same entry - match it on the swapped date too, so it is never added twice.
+        { const dm = String(out.date||"").match(/^(\d{4})-(\d{2})-(\d{2})$/);
+          if (dm && dm[2] !== dm[3] && existingKeys.has([`${dm[1]}-${dm[3]}-${dm[2]}`, ...k.split("|").slice(1)].join("|"))) {
+            duplicates.push({ data:out, source:c.source, why:"already in the app" }); return; } }
         if (seenKeys.has(k)) { duplicates.push({ data:out, source:c.source, why:"repeated inside this sync" }); return; }
         seenKeys.add(k);
         toAdd.push({ data:out, source:c.source });
@@ -4775,6 +4827,12 @@ function ERPApp(){
       if (problems.length) { errors.push({ source:c.source, rowNum:i+2, why:`missing ${problems.join(", ")}` }); return; }
 
       settleRequisitionDates(out);
+      // v6.74: remember whether this row carried its own Amount After TDS
+      // before settleTDS() folds it into paidAmount/tdsAmount (see the TDS
+      // refresh on existing requisitions further down).
+      const sheetNetRaw = out.amountAfterTDS;
+      const sheetHasNet = sheetNetRaw !== "" && sheetNetRaw !== null && sheetNetRaw !== undefined
+        && !isNaN(Number(sheetNetRaw)) && Number(sheetNetRaw) >= 0;
       settleTDS(out);
       if (!out.site) out.site = c.source;
       // v6.67: tag every incoming row with the sheet source it actually came
@@ -4872,6 +4930,24 @@ function ERPApp(){
             fieldPatch.tdsAmount = out.tdsAmount || "";
           }
         }
+        // v6.74: Amount After TDS filled in (or changed) in the sheet AFTER this
+        // requisition was already in the app never reached it before - only
+        // the Pending->Paid step above copied it across. Now refreshed on any
+        // resync, but only where the stored paid figure is plainly not a
+        // hand-recorded part payment: blank, already TDS-derived, or simply
+        // equal to the billed Amount. A genuine manual part payment (no TDS,
+        // different from Amount) is still never touched.
+        if (sheetHasNet && !canPromoteToPaid && !updatedIds.has(existing.id)) {
+          const ep = existing.paidAmount;
+          const epBlank = ep === "" || ep === null || ep === undefined;
+          const safeToRefresh = epBlank || Number(existing.tdsAmount||0) > 0
+            || Number(ep) === Number(existing.amount||0);
+          const newTds = out.tdsAmount || "";
+          if (safeToRefresh && (String(ep ?? "") !== String(out.paidAmount) || String(existing.tdsAmount ?? "") !== String(newTds))) {
+            fieldPatch.paidAmount = out.paidAmount;
+            fieldPatch.tdsAmount = newTds;
+          }
+        }
 
         if (Object.keys(fieldPatch).length) {
           updatedIds.add(existing.id);
@@ -4929,7 +5005,7 @@ function ERPApp(){
     for (const sh of list) {
       setSheetSyncBusy(sh.name);
       try {
-        const data = await driveReadFileById(sh.fileId, token, sh.tab, sh.resourceKey, DIESEL_LOG_SYNC_KINDS.has(sh.kind));
+        const data = await driveReadFileById(sh.fileId, token, sh.tab, sh.resourceKey, DIESEL_LOG_SYNC_KINDS.has(sh.kind), sh.kind);
         if (!data || data.ok === false) throw new Error((data && data.error) || "The file could not be read");
         // v6.63: sourceId (the sheet CONFIG's own stable id, not the Drive
         // file id) travels with every row so buildPreview can tell exactly
@@ -4981,7 +5057,7 @@ function ERPApp(){
     setSheetSyncBusy(sh.name);
     try {
       const token = await importToken();
-      const data = await driveReadFileById(sh.fileId, token, sh.tab, sh.resourceKey, DIESEL_LOG_SYNC_KINDS.has(sh.kind));
+      const data = await driveReadFileById(sh.fileId, token, sh.tab, sh.resourceKey, DIESEL_LOG_SYNC_KINDS.has(sh.kind), sh.kind);
       if (!data || data.ok === false) throw new Error((data && data.error) || "The file could not be read");
       const rowCount = (data.rows || []).length;
       // Uses sheetsRef (not the closed-over sheets state) for the same reason
@@ -5820,14 +5896,14 @@ function Dashboard({ vendors, reqs, setReqs, recurring, setRecurring, expenses, 
   // and forgotten about.
   const [hidePaid, setHidePaid] = useState(false);
   const stats = useMemo(() => {
-    const totalPending = reqs.filter(r=>r.paymentStatus==="Pending").reduce((s,r)=>s+Number(r.amount||0),0);
-    const totalApproved = reqs.filter(r=>r.paymentStatus==="Approved").reduce((s,r)=>s+Number(r.amount||0),0);
+    const totalPending = reqs.filter(r=>r.paymentStatus==="Pending").reduce((s,r)=>s+reqAmt(r),0);
+    const totalApproved = reqs.filter(r=>r.paymentStatus==="Approved").reduce((s,r)=>s+reqAmt(r),0);
     // v6.55: paidAmount (when set — e.g. net of TDS) is the money that
     // actually left the bank; amount alone would overstate this by whatever
     // was withheld. Same convention Payment Register/Monthly Statement/Site
     // Summary already use for their own "Paid" totals.
     const totalPaid = reqs.filter(r=>r.paymentStatus==="Paid").reduce((s,r)=>s+Number(r.paidAmount || r.amount || 0),0);
-    const totalOnHold = reqs.filter(r=>r.paymentStatus==="On Hold").reduce((s,r)=>s+Number(r.amount||0),0);
+    const totalOnHold = reqs.filter(r=>r.paymentStatus==="On Hold").reduce((s,r)=>s+reqAmt(r),0);
     const notExported = reqs.filter(r=>!r.exported).length;
     return { totalPending, totalApproved, totalPaid, totalOnHold, notExported };
   }, [reqs]);
@@ -5871,11 +5947,11 @@ function Dashboard({ vendors, reqs, setReqs, recurring, setRecurring, expenses, 
   // In true-cost view a reimbursement lump is replaced by the expense lines it covers,
   // so the same rupee is never counted twice.
   const costSource = useMemo(() => {
-    if (!trueCost) return reqs.map(r => ({ site:r.site, category:r.category, amount:Number(r.amount||0) }));
+    if (!trueCost) return reqs.map(r => ({ site:r.site, category:r.category, amount:reqAmt(r) }));
     const claimedIds = new Set((expenses||[]).filter(e=>e.claimId).map(e=>e.claimId));
     const kept = reqs
       .filter(r => !(r.isReimbursement && claimedIds.has(r.claimId)))
-      .map(r => ({ site:r.site, category:r.category, amount:Number(r.amount||0) }));
+      .map(r => ({ site:r.site, category:r.category, amount:reqAmt(r) }));
     const lines = (expenses||[]).filter(e=>e.claimId)
       .map(e => ({ site:e.site||"Unspecified", category:e.category||e.expenseType, amount:Number(e.amount||0) }));
     return [...kept, ...lines];
@@ -5901,7 +5977,7 @@ function Dashboard({ vendors, reqs, setReqs, recurring, setRecurring, expenses, 
     reqs.forEach(r => {
       if (!r.date) return;
       const key = r.date.slice(0,7); // YYYY-MM
-      map[key] = (map[key]||0) + Number(r.amount||0);
+      map[key] = (map[key]||0) + reqAmt(r);
     });
     return Object.entries(map).sort((a,b)=>a[0].localeCompare(b[0])).slice(-6)
       .map(([key, amt]) => {
@@ -6722,7 +6798,7 @@ function VendorLedger({ vendor, reqs, setReqs, vendors, setVendors, showToast, o
 
   const totals = useMemo(() => {
     const t = { Pending:0, Approved:0, Paid:0, "On Hold":0 };
-    rows.forEach(r => { t[r.paymentStatus] = (t[r.paymentStatus]||0) + Number(r.amount||0); });
+    rows.forEach(r => { t[r.paymentStatus] = (t[r.paymentStatus]||0) + reqAmt(r); });
     return t;
   }, [rows]);
   const grandTotal = Object.values(totals).reduce((a,b)=>a+b,0);
@@ -7123,7 +7199,7 @@ function VendorLedger({ vendor, reqs, setReqs, vendors, setVendors, showToast, o
                 <div style={{ flex:1, minWidth:0 }}>
                   <div style={{ display:"flex", justifyContent:"space-between" }}>
                     <div style={{ fontSize:12, color:MUTED }}>{fmtDate(r.date)} · {r.site}</div>
-                    <div style={{ fontWeight:700, color:INK }}>₹{fmtINR(r.paidAmount || r.amount)}</div>
+                    <div style={{ fontWeight:700, color:INK }}>₹{fmtINR(reqAmt(r))}</div>
                   </div>
                   {isDup && (
                     <div style={{ fontSize:11.5, fontWeight:700, color:RED, marginTop:4 }}>
@@ -7627,7 +7703,7 @@ function RequisitionForm({ vendors, setVendors, reqs, setReqs, expenses, setExpe
 
 /* ---------- share helper ---------- */
 function requisitionToText(r){
-  return `Date: ${fmtDate(r.date)}\nSite: ${r.site}\nCategory: ${r.category}${r.subCategory?" / "+r.subCategory:""}\nName: ${r.name}\nAmount: ₹${fmtINR(r.amount)}\nStatus: ${r.paymentStatus}\nA/c No.: ${r.accNo||"—"}\nIFSC: ${r.ifsc||"—"}\nDescription: ${r.description||"—"}`;
+  return `Date: ${fmtDate(r.date)}\nSite: ${r.site}\nCategory: ${r.category}${r.subCategory?" / "+r.subCategory:""}\nName: ${r.name}\nAmount: ₹${fmtINR(r.amount)}\n${Number(r.tdsAmount||0)>0 ? `Amount After TDS: ₹${fmtINR(reqAmt(r))}\n` : ""}Status: ${r.paymentStatus}\nA/c No.: ${r.accNo||"—"}\nIFSC: ${r.ifsc||"—"}\nDescription: ${r.description||"—"}`;
 }
 
 async function shareRequisitions(rows){
@@ -7636,7 +7712,7 @@ async function shareRequisitions(rows){
   if (rows.length === 1) {
     text = `Payment Requisition\n\n${requisitionToText(rows[0])}`;
   } else {
-    const total = rows.reduce((s,r)=>s+Number(r.amount||0), 0);
+    const total = rows.reduce((s,r)=>s+reqAmt(r), 0);
     const body = rows.map((r,i) => `${i+1}.\n${requisitionToText(r)}`).join("\n\n");
     text = `Payment Requisitions (${rows.length} entries)\nTotal: ₹${fmtINR(total)}\n\n${body}`;
   }
@@ -7761,7 +7837,7 @@ function ExportTab({ reqs, setReqs, vendors, setVendors, lists, setLists, expens
   }
 
   const selectedRows = reqs.filter(r=>selected.has(r.id));
-  const selectedTotal = selectedRows.reduce((s,r)=>s+Number(r.amount||0), 0);
+  const selectedTotal = selectedRows.reduce((s,r)=>s+reqAmt(r), 0);
 
   return (
     <div>
@@ -7820,7 +7896,7 @@ function ExportTab({ reqs, setReqs, vendors, setVendors, lists, setLists, expens
                 <div style={{ flex:1, minWidth:0 }}>
                   <div style={{ display:"flex", justifyContent:"space-between", gap:8 }}>
                     <div style={{ fontWeight:700, color:INK, overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap" }}>{r.name||"Unnamed"}</div>
-                    <div style={{ fontWeight:700, color:INK, flexShrink:0 }}>₹{fmtINR(r.paidAmount || r.amount)}</div>
+                    <div style={{ fontWeight:700, color:INK, flexShrink:0 }}>₹{fmtINR(reqAmt(r))}</div>
                   </div>
                   <div style={{ fontSize:12, color:MUTED, marginTop:2 }}>{fmtDate(r.date)} · {r.site} · {r.category}</div>
                   <div style={{ display:"flex", alignItems:"center", gap:8, marginTop:8 }}>
@@ -8452,7 +8528,7 @@ function CommitmentDetail({ item, reqs, vendors, nameAliases, onBack, onEdit, on
   const paidRows = history.filter(isInRegister);
   const paidTotal = paidRows.reduce((s,r)=>s+Number(r.paidAmount || r.amount || 0), 0);
   const openRows = history.filter(r => !isInRegister(r));
-  const openTotal = openRows.reduce((s,r)=>s+Number(r.amount||0), 0);
+  const openTotal = openRows.reduce((s,r)=>s+reqAmt(r), 0);
   const days = daysUntil(item.nextDueDate);
   const vendor = vendors.find(v => v.id === item.vendorId);
 
@@ -8574,7 +8650,7 @@ function CommitmentDetail({ item, reqs, vendors, nameAliases, onBack, onEdit, on
           <div key={r.id} style={{ padding:"9px 0", borderTop: i? `1px solid ${SAND}`:"none" }}>
             <div style={{ display:"flex", justifyContent:"space-between", gap:8 }}>
               <span style={{ fontSize:13, color:INK, fontWeight:600 }}>{fmtDate(r.paymentDate || r.date)}</span>
-              <span className="num" style={{ fontSize:14, fontWeight:700, color:INK }}>₹{fmtINR(r.paidAmount || r.amount)}</span>
+              <span className="num" style={{ fontSize:14, fontWeight:700, color:INK }}>₹{fmtINR(reqAmt(r))}</span>
             </div>
             <div style={{ display:"flex", alignItems:"center", gap:8, marginTop:4 }}>
               <span style={{ fontSize:11, fontWeight:600, padding:"2px 8px", borderRadius:999, color:"#fff", background:STATUS_COLOR[r.paymentStatus] }}>
@@ -8849,6 +8925,17 @@ function RecurringForm({ item, vendors, lists, setLists, reqs, onCancel, onSave 
 }
 
 /* ---------- payment state helpers ---------- */
+// v6.74: the one figure to count for a requisition. Paid -> the amount
+// actually paid (paidAmount, e.g. net of TDS), exactly as every Paid total
+// already did. Not yet paid -> Amount minus the TDS the sheet declared
+// (Amount After TDS), so To Pay / Pending / ledgers count what will really
+// go out. No TDS -> plain Amount, unchanged.
+function reqAmt(r){
+  if (!r) return 0;
+  if (r.paymentStatus === "Paid") return Number(r.paidAmount || r.amount || 0);
+  const a = Number(r.amount||0), t = Number(r.tdsAmount||0);
+  return (t > 0 && t <= a) ? a - t : a;
+}
 function excessPaid(r){
   const billed = Number(r.amount||0);
   const paid = (r.paidAmount === "" || r.paidAmount === undefined || r.paidAmount === null)
@@ -8931,7 +9018,7 @@ function combinedSpending(reqs, cashTxns, monthFilter, siteFilter, cards){
   const bankRows = (reqs||[]).filter(r =>
     isInRegister(r) && !isRolledUp(r) &&
     inMonth(r.paymentDate || r.date) && onSite(r.site));
-  const bank = bankRows.reduce((a,r)=>a+Number(r.amount||0), 0);
+  const bank = bankRows.reduce((a,r)=>a+reqAmt(r), 0);
 
   const cashRows = (cashTxns||[]).filter(t =>
     t.type === "Spend" && inMonth(t.date) && onSite(cardSiteOf(t)));
@@ -8978,10 +9065,10 @@ function ledgerPosition(v, reqs){
   const paid = paidRows.reduce((a,r)=>a+Number(r.paidAmount || r.amount || 0), 0);
   const payable = rows
     .filter(r => !isInRegister(r) && r.paymentStatus !== "On Hold")
-    .reduce((a,r)=>a+Number(r.amount||0), 0);
+    .reduce((a,r)=>a+reqAmt(r), 0);
   const onHold = rows
     .filter(r => !isInRegister(r) && r.paymentStatus === "On Hold")
-    .reduce((a,r)=>a+Number(r.amount||0), 0);
+    .reduce((a,r)=>a+reqAmt(r), 0);
   const receivable = rows.filter(r => !r.recovered).reduce((a,r)=>a+excessPaid(r), 0);
   const net = payable - receivable;
   return { rows, billed, paid, payable, onHold, receivable, net,
@@ -9102,7 +9189,7 @@ function PaymentDetailsModal({ req, onCancel, onSave }){
 function BulkPaymentModal({ reqs, onCancel, onSave }){
   const [date, setDate] = useState(todayStr());
   const [mode, setMode] = useState("");
-  const total = reqs.reduce((s,r)=>s+Number(r.amount||0), 0);
+  const total = reqs.reduce((s,r)=>s+reqAmt(r), 0);
 
   function submit(){
     if (!date) { alert("Please enter the payment date."); return; }
@@ -12828,7 +12915,7 @@ function monthLabel(ym){
 }
 function groupSum(rows, keyFn){
   const map = {};
-  rows.forEach(r => { const k = keyFn(r) || "Unspecified"; map[k] = (map[k]||0) + Number(r.amount||0); });
+  rows.forEach(r => { const k = keyFn(r) || "Unspecified"; map[k] = (map[k]||0) + reqAmt(r); });
   return Object.entries(map).sort((a,b)=>b[1]-a[1]);
 }
 function BarList({ data, color, empty }){
@@ -12897,10 +12984,10 @@ function MonthlyStatementTab({ reqs, expenses, cashTxns, cards, recurring, showT
   const settled = useMemo(() => reqs.filter(r => isInRegister(r) && (r.paymentDate||"").slice(0,7) === month), [reqs, month]);
   const monthExpenses = useMemo(() => (expenses||[]).filter(e => (e.date||"").slice(0,7) === month), [expenses, month]);
 
-  const raisedTotal = raised.reduce((s,r)=>s+Number(r.amount||0),0);
+  const raisedTotal = raised.reduce((s,r)=>s+reqAmt(r),0);
   const paidTotal = settled.reduce((s,r)=>s+Number(r.paidAmount || r.amount || 0),0);
   const expenseTotal = monthExpenses.reduce((s,e)=>s+Number(e.amount||0),0);
-  const outstanding = raised.filter(r => !isInRegister(r)).reduce((s,r)=>s+Number(r.amount||0),0);
+  const outstanding = raised.filter(r => !isInRegister(r)).reduce((s,r)=>s+reqAmt(r),0);
   const excessTotal = settled.reduce((s,r)=>s+excessPaid(r),0);
 
   const cashSpend = useMemo(
@@ -13080,7 +13167,7 @@ function MonthlyStatementTab({ reqs, expenses, cashTxns, cards, recurring, showT
                     {dateFlagged && <span title="Suspect date — see Data Check in Settings" style={{ color:AMBER, marginRight:4 }}>⚠</span>}
                     {r.name}
                   </span>
-                  <span style={{ fontWeight:700, fontSize:14, color:INK, flexShrink:0 }}>₹{fmtINR(r.paidAmount || r.amount)}</span>
+                  <span style={{ fontWeight:700, fontSize:14, color:INK, flexShrink:0 }}>₹{fmtINR(reqAmt(r))}</span>
                 </div>
                 <div style={{ fontSize:12, color:MUTED, marginTop:2 }}>
                   {fmtDate(r.date)} · {r.site} · {isInRegister(r) ? "Paid" : (r.paymentStatus || "Pending")}
@@ -13099,7 +13186,7 @@ function MonthlyStatementTab({ reqs, expenses, cashTxns, cards, recurring, showT
             <div key={r.id} style={{ padding:"8px 0", borderTop: i? `1px solid ${SAND}`:"none" }}>
               <div style={{ display:"flex", justifyContent:"space-between", gap:8 }}>
                 <span style={{ fontWeight:600, fontSize:14, color:INK, overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap" }}>{r.name}</span>
-                <span style={{ fontWeight:700, fontSize:14, color:INK, flexShrink:0 }}>₹{fmtINR(r.paidAmount || r.amount)}</span>
+                <span style={{ fontWeight:700, fontSize:14, color:INK, flexShrink:0 }}>₹{fmtINR(reqAmt(r))}</span>
               </div>
               <div style={{ fontSize:12, color:MUTED, marginTop:2 }}>
                 {fmtDate(r.paymentDate)} · {r.site} · {r.paymentMode || "mode not recorded"}
@@ -13137,7 +13224,7 @@ function SiteSummaryTab({ reqs, expenses, cashTxns, cards, diesel, utilities, ma
     const util = (utilities||[]).filter(u => at(u.site));
     const sum = (list, pick) => list.reduce((x,r)=>x+Number(pick(r)||0), 0);
     return [
-      { key:"req",   label:"Requisitions",  rows, total: sum(rows, r=>r.amount), colour:AMBER,
+      { key:"req",   label:"Requisitions",  rows, total: sum(rows, r=>reqAmt(r)), colour:AMBER,
         note:`${rows.filter(isInRegister).length} paid, ${rows.filter(r=>!isInRegister(r)).length} open` },
       { key:"cash",  label:"Cash & Card",   rows: cash, total: sum(cash, t=>t.amount), colour:GREEN,
         note:`${cash.filter(t=>!t.hasBill).length} without a bill` },
@@ -13190,7 +13277,7 @@ function SiteSummaryTab({ reqs, expenses, cashTxns, cards, diesel, utilities, ma
       : (r.category || r.expenseType || "Not set");
     const amountOf = (p, r) =>
       p.key === "util" ? utilityDebited(r)
-      : Number(r.amount || 0);
+      : p.key === "req" ? reqAmt(r) : Number(r.amount || 0);
     const lineOf = (p, r) => ({
       when: fmtDate(r.date || r.paymentDate || (r.month ? r.month + "-01" : "")) || (r.month ? monthLabel(r.month) : ""),
       who: r.name || r.vendorName || r.supplier || r.provider || r.paidBy || "",
@@ -15407,8 +15494,8 @@ function RequisitionDetail({ req, vendors, reqs, setReqs, expenses, setExpenses,
       <div style={{ background:SURFACE, borderRadius:16, padding:20, marginBottom:14, border:`1px solid ${SAND}` }}>
         <div style={{ fontSize:13, color:MUTED, marginBottom:4 }}>{req.refNo || "No reference"}</div>
         <div style={{ fontSize:19, fontWeight:700, color:INK, lineHeight:1.25 }}>{req.name || "Unnamed"}</div>
-        <div style={{ fontSize:30, fontWeight:700, color:INK, marginTop:8 }}>₹{fmtINR(req.paidAmount || req.amount)}</div>
-        {req.paymentStatus === "Paid" && Number(req.tdsAmount||0) > 0 && (
+        <div style={{ fontSize:30, fontWeight:700, color:INK, marginTop:8 }}>₹{fmtINR(reqAmt(req))}</div>
+        {Number(req.tdsAmount||0) > 0 && (
           <div style={{ fontSize:12.5, color:MUTED, marginTop:2 }}>
             Billed ₹{fmtINR(req.amount)} · TDS ₹{fmtINR(req.tdsAmount)} deducted
           </div>
@@ -16228,10 +16315,15 @@ const CASH_TEMPLATE = [
   { key:"type",         headers:["Type","Entry Type","Transaction Type"] },
   { key:"amount",       headers:["Amount","Amt"], number:true },
   // A cash book usually has two money columns instead of a type and an amount.
-  { key:"debit",        headers:["Debit","Dr","Payment","Paid","Withdrawal","Expense"], number:true },
-  { key:"credit",       headers:["Credit","Cr","Receipt","Received","Deposit"], number:true },
+  { key:"debit",        headers:["Debit","Dr","Payment","Paid","Withdrawal","Expense",
+                                  // v6.74: common cash-book spellings ("Debit (Rs.)" normalises to "debitrs")
+                                  "Debit Rs","Debit INR","Debit Amount","Debit Amt","Dr Amount","Dr Amt","Dr Rs",
+                                  "Amount Debit","Cash Out","Outflow","Payments","Debit Cashout","Debit Cash Out"], number:true, prefix:true },
+  { key:"credit",       headers:["Credit","Cr","Receipt","Received","Deposit",
+                                  "Credit Rs","Credit INR","Credit Amount","Credit Amt","Cr Amount","Cr Amt","Cr Rs",
+                                  "Amount Credit","Cash In","Inflow","Receipts","Credit Cash In","Credit Cashin"], number:true, prefix:true },
   { key:"voucherNo",    headers:["Voucher No.","Voucher No","Voucher","Vch No","Voucher Number"] },
-  { key:"sheetBalance", headers:["Balance","Running Balance","Cash Balance","Closing Balance"], number:true },
+  { key:"sheetBalance", headers:["Balance","Running Balance","Cash Balance","Closing Balance","Running Cash Balance"], number:true },
   { key:"site",         headers:["Site","Location"] },
   { key:"category",     headers:["Category","Head"] },
   { key:"subCategory",  headers:["Sub-Category","Sub Category","SubCategory"] },
@@ -17901,6 +17993,17 @@ function autoMapHeaders(headers, tpl){
     const hit = headers.find(h => f.headers.some(cand => normKey(cand) === normKey(h)));
     map[f.key] = hit || "";
   });
+  // v6.74: fields marked prefix (Cash & Card's Debit/Credit only) also accept
+  // a heading that merely STARTS with their first name - "Debit (Cashout)",
+  // "Credit - Cash In" - when nothing matched exactly and that heading isn't
+  // already taken by another field.
+  const used = new Set(Object.values(map).filter(Boolean));
+  tpl.forEach(f => {
+    if (!f.prefix || map[f.key]) return;
+    const stem = normKey(f.headers[0]);
+    const hit = headers.find(h => !used.has(h) && normKey(h).indexOf(stem) === 0);
+    if (hit) { map[f.key] = hit; used.add(hit); }
+  });
   return map;
 }
 function mapRowGeneric(row, tpl, map){
@@ -18699,7 +18802,7 @@ function PaymentRegisterTab({ reqs, setReqs, vendors, expenses, setExpenses, cas
       (map[k] = map[k] || []).push(r);
     });
     return Object.entries(map)
-      .map(([who, rows]) => ({ who, rows, total: rows.reduce((a,r)=>a+Number(r.amount||0), 0) }))
+      .map(([who, rows]) => ({ who, rows, total: rows.reduce((a,r)=>a+reqAmt(r), 0) }))
       .sort((a,b) => b.total - a.total);
   }, [reqs]);
   const totalOwedToPartners = owedByPartner.reduce((a,x)=>a+x.total, 0);
@@ -18725,7 +18828,7 @@ function PaymentRegisterTab({ reqs, setReqs, vendors, expenses, setExpenses, cas
     const who = settlingPartner;
     const rows = reqs.filter(r => isPartnerOwed(r) && (r.paidBy || "Unassigned") === who);
     if (!rows.length) { setSettlingPartner(null); return; }
-    const total = rows.reduce((a,r)=>a+Number(r.amount||0), 0);
+    const total = rows.reduce((a,r)=>a+reqAmt(r), 0);
     const id = uid();
     const ref = nextRefNo(reqs, iso);
     const requisition = {
@@ -18798,7 +18901,7 @@ function PaymentRegisterTab({ reqs, setReqs, vendors, expenses, setExpenses, cas
   const toPay = useMemo(() => reqs
     .filter(r => !isInRegister(r) && !isRolledUp(r) && r.paymentStatus !== "On Hold")
     .sort((a,b) => String(a.date||"").localeCompare(String(b.date||""))), [reqs]);
-  const toPayTotal = toPay.reduce((s,r)=>s+Number(r.amount||0), 0);
+  const toPayTotal = toPay.reduce((s,r)=>s+reqAmt(r), 0);
 
   // v6.56: findDuplicateReqs() was called directly in the render body, below
   // - unmemoized, it re-scanned the whole reqs array from scratch on every
@@ -18897,7 +19000,7 @@ function PaymentRegisterTab({ reqs, setReqs, vendors, expenses, setExpenses, cas
     if (!selected.size) return;
     const ids = new Set(selected);
     setReqs(reqs.map(r => ids.has(r.id)
-      ? { ...r, paymentStatus:"Paid", paidAmount:r.amount, paymentDate:details.paymentDate, paymentMode:details.paymentMode }
+      ? { ...r, paymentStatus:"Paid", paidAmount:(r.paidAmount !== "" && r.paidAmount != null && Number(r.tdsAmount||0) > 0) ? r.paidAmount : r.amount, paymentDate:details.paymentDate, paymentMode:details.paymentMode }
       : r));
     settleRecurringOnPaidNames(reqs.filter(r=>ids.has(r.id)).map(r=>r.name), recurring, setRecurring);
     const count = ids.size;
@@ -19229,7 +19332,7 @@ function PaymentRegisterTab({ reqs, setReqs, vendors, expenses, setExpenses, cas
                     <div style={{ flex:1, minWidth:0, fontWeight:700, color:INK, overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap" }}>
                       {r.name || "Unnamed"}
                     </div>
-                    <div style={{ fontWeight:700, color:INK, flexShrink:0 }}>₹{fmtINR(r.amount)}</div>
+                    <div style={{ fontWeight:700, color:INK, flexShrink:0 }}>₹{fmtINR(reqAmt(r))}</div>
                   </div>
                   <div style={{ fontSize:12, color:MUTED, marginTop:3 }}>
                     {fmtDate(r.date)} · {r.site} · {r.refNo || "no ref"}
@@ -19281,7 +19384,7 @@ function PaymentRegisterTab({ reqs, setReqs, vendors, expenses, setExpenses, cas
 
         {selected.size > 0 && (() => {
           const rows = toPay.filter(r => selected.has(r.id));
-          const total = rows.reduce((a,r)=>a+Number(r.amount||0), 0);
+          const total = rows.reduce((a,r)=>a+reqAmt(r), 0);
           return (
             <React.Fragment>
               <BulkBar count={selected.size} subtitle={`Total ₹${fmtINR(total)}`}
@@ -19422,7 +19525,7 @@ function PaymentRegisterTab({ reqs, setReqs, vendors, expenses, setExpenses, cas
                         {r.refNo || "no ref"} · {fmtDate(r.paymentDate || r.date)}
                       </div>
                     </div>
-                    <span className="num" style={{ fontWeight:700, color:INK, flexShrink:0 }}>₹{fmtINR(r.paidAmount || r.amount)}</span>
+                    <span className="num" style={{ fontWeight:700, color:INK, flexShrink:0 }}>₹{fmtINR(reqAmt(r))}</span>
                     {ri > 0 ? (
                       <button onClick={()=>{
                           if (!confirm(`Delete this copy?\n\n${r.name} · ₹${fmtINR(r.amount)} · ${r.refNo||"no ref"}\n\nThe first one stays.`)) return;
@@ -19618,7 +19721,7 @@ function PaymentRegisterTab({ reqs, setReqs, vendors, expenses, setExpenses, cas
 
       {settlingPartner && (() => {
         const rows = reqs.filter(r => isPartnerOwed(r) && (r.paidBy||"Unassigned") === settlingPartner);
-        const total = rows.reduce((a,r)=>a+Number(r.amount||0), 0);
+        const total = rows.reduce((a,r)=>a+reqAmt(r), 0);
         const info = (
           <div style={{ background:"#F1F4F9", borderRadius:14, padding:14, marginBottom:16 }}>
             <div style={{ display:"flex", justifyContent:"space-between", fontSize:13, marginBottom:5 }}>
@@ -19715,7 +19818,7 @@ function PaymentRegisterTab({ reqs, setReqs, vendors, expenses, setExpenses, cas
                   const n = new Set(prev); n.has(r.id) ? n.delete(r.id) : n.add(r.id); return n;
                 })} />
                 <div style={{ flex:1, minWidth:0, fontWeight:700, color:INK, overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap" }}>{r.name}</div>
-                <div style={{ fontWeight:700, color:INK, flexShrink:0 }}>₹{fmtINR(r.paidAmount || r.amount)}</div>
+                <div style={{ fontWeight:700, color:INK, flexShrink:0 }}>₹{fmtINR(reqAmt(r))}</div>
               </div>
               <div style={{ fontSize:12, color:MUTED, marginTop:3 }}>
                 {fmtDate(r.paymentDate || r.date)} · {r.site} · {r.refNo || "no ref"}
@@ -19746,7 +19849,7 @@ function PaymentRegisterTab({ reqs, setReqs, vendors, expenses, setExpenses, cas
       )}
       {selected.size > 0 && (() => {
         const rows = reqs.filter(r => selected.has(r.id));
-        const total = rows.reduce((a,r)=>a+Number(r.amount||0), 0);
+        const total = rows.reduce((a,r)=>a+reqAmt(r), 0);
         return (
           <React.Fragment>
             <BulkBar count={selected.size} subtitle={`Total ₹${fmtINR(total)}`}
@@ -19953,7 +20056,7 @@ function CategoryBreakdownTab({ reqs, goTo }){
             <div key={r.id} style={{ background:SURFACE, borderRadius:16, padding:14, border:`1px solid ${SAND}`, boxShadow:SHADOW }}>
               <div style={{ display:"flex", justifyContent:"space-between", gap:8 }}>
                 <div style={{ fontWeight:700, color:INK, overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap" }}>{r.name}</div>
-                <div style={{ fontWeight:700, color:INK, flexShrink:0 }}>₹{fmtINR(r.paidAmount || r.amount)}</div>
+                <div style={{ fontWeight:700, color:INK, flexShrink:0 }}>₹{fmtINR(reqAmt(r))}</div>
               </div>
               <div style={{ fontSize:12, color:MUTED, marginTop:3 }}>
                 {fmtDate(r.paymentDate)} · {r.site} · {r.refNo || "no ref"}{r.subCategory ? ` · ${r.subCategory}` : ""}
@@ -20355,7 +20458,7 @@ function DataCheckTab({ reqs, setReqs, vendors, setVendors, expenses, setExpense
                   boxShadow:SHADOW, cursor:"pointer" }}>
                 <div style={{ display:"flex", justifyContent:"space-between", gap:8 }}>
                   <span style={{ fontWeight:700, color:INK, overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap" }}>{r.name || "(no name)"}</span>
-                  <span style={{ fontWeight:700, color:INK, flexShrink:0 }}>₹{fmtINR(r.paidAmount || r.amount)}</span>
+                  <span style={{ fontWeight:700, color:INK, flexShrink:0 }}>₹{fmtINR(reqAmt(r))}</span>
                 </div>
                 <div style={{ fontSize:12, color:MUTED, marginTop:2 }}>
                   {r.date || "no date"}{r.paymentDate ? ` · paid ${r.paymentDate}` : ""} · {r.site || "no site"} · {r.refNo || "no ref"}
