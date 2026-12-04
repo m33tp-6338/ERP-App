@@ -87,6 +87,9 @@ const CHANGELOG = [
     "Cash & Card sync: column headings like \"Debit (Cashout)\" and \"Credit (Cash In)\" are now recognised (previously every row failed with \"no amount, debit or credit on this row\"). Headings that sit below a title row are also found automatically.",
     "Cash & Card sync: Excel short dates (shown as 3/11/26 in the file) were read day-first, so 11 March became 3 November and 14 March an impossible date. They are now read exactly. Any entry already synced with swapped dates is still recognised, so it is not added twice.",
     "Cash & Card sync: rows with no Card column that go to the source's \"Which card is this for?\" card were never recognised as already synced, so every Sync offered the whole sheet again. Fixed - entries already in the app stay exactly as they are and only new rows are added. Blank rows (running-balance formulas carried down, a pivot table beside the data) are skipped quietly.",
+    "Speed: long lists (Cash & Card, Diesel Log, Utilities) now draw the first 150 entries at once and add more automatically as you scroll - switching to those tabs, typing in their search and scrolling no longer lag. Totals, counts, Select all and search still cover every entry.",
+    "Speed: amounts and month names are formatted with one shared formatter instead of a new one each time (same text), which was the main delay while typing in any search box.",
+    "Speed: Data Check's similar-name checks stop comparing two names as soon as they are clearly different - the same suggestions, far less work with hundreds of ledgers.",
   ]},
   { v:"6.73", date:"2026-12-04", title:"Fixed: the Drive file picker still would not let you select a .xlsb file, even after v6.72's mimetype fix", items:[
     "Trigger: \"the app doesnt allow to import xlsb files\" - reported right after v6.72, which was meant to fix exactly this.",
@@ -18552,8 +18555,8 @@ function findSelfNameMismatches(entities, aliases){
     for (let j = i+1; j < keys.length; j++) {
       const k1 = keys[i], k2 = keys[j];
       if (aliasedFrom.has(k1) || aliasedFrom.has(k2)) continue;
-      const dist = levenshtein(k1, k2);
       const threshold = Math.max(1, Math.min(3, Math.round(Math.max(k1.length, k2.length) / 5)));
+      const dist = levenshteinWithin(k1, k2, threshold);
       if (dist > 0 && dist <= threshold) {
         const a = byKey.get(k1), b = byKey.get(k2);
         suggestions.push({ aId:a.id, aName:a.name, bId:b.id, bName:b.name, distance:dist });
@@ -18598,6 +18601,31 @@ function findDuplicateAccountLedgers(vendors){
 // a pair is only suggested when the distance is small relative to the
 // name's length, and never when the names already normalise identically
 // (already a match) or a confirmed alias already covers the pair.
+// v6.74 (speed): same edit distance, but stops as soon as it is certain to
+// exceed cap (returns cap+1). Data Check only ever acts on distances of 3 or
+// less, so every suggestion it shows is identical - it just no longer works
+// out the full distance between every pair of clearly different names.
+function levenshteinWithin(a, b, cap){
+  a = String(a||""); b = String(b||"");
+  const m = a.length, n = b.length;
+  if (Math.abs(m - n) > cap) return cap + 1;
+  if (!m) return n;
+  if (!n) return m;
+  let prev = Array.from({length:n+1}, (_,j) => j);
+  for (let i = 1; i <= m; i++) {
+    const cur = [i];
+    let rowMin = i;
+    for (let j = 1; j <= n; j++) {
+      cur[j] = a[i-1] === b[j-1]
+        ? prev[j-1]
+        : 1 + Math.min(prev[j-1], prev[j], cur[j-1]);
+      if (cur[j] < rowMin) rowMin = cur[j];
+    }
+    if (rowMin > cap) return cap + 1;
+    prev = cur;
+  }
+  return prev[n] > cap ? cap + 1 : prev[n];
+}
 function levenshtein(a, b){
   a = String(a||""); b = String(b||"");
   const m = a.length, n = b.length;
@@ -18626,8 +18654,9 @@ function findLikelyNameMismatches(reqNames, masterNames, aliases){
     if (masterByKey.has(reqKey)) return;   // already matches exactly
     if (aliasedFrom.has(reqKey)) return;   // already aliased
     let best = null, bestDist = Infinity;
+    const cap = Math.max(1, Math.min(3, Math.round(reqKey.length / 5)));
     masterByKey.forEach((masterName, masterKey) => {
-      const dist = levenshtein(reqKey, masterKey);
+      const dist = levenshteinWithin(reqKey, masterKey, cap);
       if (dist < bestDist) { bestDist = dist; best = masterName; }
     });
     // Allow roughly one edit per 5 characters (min 1, max 3) — catches a
@@ -20483,6 +20512,12 @@ function DataCheckTab({ reqs, setReqs, vendors, setVendors, expenses, setExpense
     findDuplicateAccountLedgers(vendors).filter(x => !dismissedSet.has(x.key)),
     [vendors, dismissedSet]);
 
+  // v6.74 (speed): see useListLimit - a long list of suggestions can no longer freeze this screen.
+  const [dcFlaggedLimit, dcFlaggedMore] = useListLimit("datacheck");
+  const [dcBankIssuesLimit, dcBankIssuesMore] = useListLimit("datacheck");
+  const [dcDupAccountIssuesLimit, dcDupAccountIssuesMore] = useListLimit("datacheck");
+  const [dcSelfNameIssuesLimit, dcSelfNameIssuesMore] = useListLimit("datacheck");
+  const [dcReqNameIssuesLimit, dcReqNameIssuesMore] = useListLimit("datacheck");
   function confirmAlias(from, to){
     setNameAliases([...(nameAliases||[]).filter(a => normKey(a.from) !== normKey(from)), { id: uid(), from, to }]);
     showToast(`"${from}" will now be recognised as "${to}"`);
@@ -20537,7 +20572,7 @@ function DataCheckTab({ reqs, setReqs, vendors, setVendors, expenses, setExpense
         <React.Fragment>
           <BigButton icon="sheet" label="Export Flagged List to Excel" onClick={exportFlagged} tone="amber" full />
           <div style={{ display:"flex", flexDirection:"column", gap:8, marginTop:14 }}>
-            {flagged.map(({r, issues}) => (
+            {flagged.slice(0, dcFlaggedLimit).map(({r, issues}) => (
               <button key={r.id} onClick={()=>setEditingRow(r)}
                 style={{ textAlign:"left", background:SURFACE, borderRadius:16, padding:14, border:`1px solid ${SAND}`,
                   boxShadow:SHADOW, cursor:"pointer" }}>
@@ -20555,6 +20590,7 @@ function DataCheckTab({ reqs, setReqs, vendors, setVendors, expenses, setExpense
                 </div>
               </button>
             ))}
+            {flagged.length > dcFlaggedLimit && <LoadMoreSentinel onMore={dcFlaggedMore} remaining={flagged.length - dcFlaggedLimit} />}
           </div>
         </React.Fragment>
       )}
@@ -20574,7 +20610,7 @@ function DataCheckTab({ reqs, setReqs, vendors, setVendors, expenses, setExpense
       </div>
       {bankIssues.length > 0 && (
         <div style={{ display:"flex", flexDirection:"column", gap:8, marginBottom:14 }}>
-          {bankIssues.map(b => (
+          {bankIssues.slice(0, dcBankIssuesLimit).map(b => (
             <div key={b.key} style={{ background:SURFACE, borderRadius:16, padding:14, border:`1.5px solid ${b.kind==="collision"?RED:AMBER}`, boxShadow:SHADOW }}>
               {b.kind === "collision" ? (
                 <div style={{ fontSize:13, color:INK, lineHeight:1.55 }}>
@@ -20603,6 +20639,7 @@ function DataCheckTab({ reqs, setReqs, vendors, setVendors, expenses, setExpense
               </div>
             </div>
           ))}
+          {bankIssues.length > dcBankIssuesLimit && <LoadMoreSentinel onMore={dcBankIssuesMore} remaining={bankIssues.length - dcBankIssuesLimit} />}
         </div>
       )}
 
@@ -20624,7 +20661,7 @@ function DataCheckTab({ reqs, setReqs, vendors, setVendors, expenses, setExpense
       </div>
       {dupAccountIssues.length > 0 && (
         <div style={{ display:"flex", flexDirection:"column", gap:8, marginBottom:14 }}>
-          {dupAccountIssues.map(d => (
+          {dupAccountIssues.slice(0, dcDupAccountIssuesLimit).map(d => (
             <div key={d.key} style={{ background:SURFACE, borderRadius:16, padding:14, border:`1.5px solid ${AMBER}`, boxShadow:SHADOW }}>
               <div style={{ fontSize:13, color:INK, lineHeight:1.55 }}>
                 A/c <strong>{d.accNo}</strong> ({d.ledgerType}) is on file for:{" "}
@@ -20642,6 +20679,7 @@ function DataCheckTab({ reqs, setReqs, vendors, setVendors, expenses, setExpense
               </div>
             </div>
           ))}
+          {dupAccountIssues.length > dcDupAccountIssuesLimit && <LoadMoreSentinel onMore={dcDupAccountIssuesMore} remaining={dupAccountIssues.length - dcDupAccountIssuesLimit} />}
         </div>
       )}
 
@@ -20662,7 +20700,7 @@ function DataCheckTab({ reqs, setReqs, vendors, setVendors, expenses, setExpense
       </div>
       {(selfNameIssues.length + reqNameIssues.length) > 0 && (
         <div style={{ display:"flex", flexDirection:"column", gap:8, marginBottom:14 }}>
-          {selfNameIssues.map(s => (
+          {selfNameIssues.slice(0, dcSelfNameIssuesLimit).map(s => (
             <div key={s.key} style={{ background:SURFACE, borderRadius:16, padding:14, border:`1.5px solid ${AMBER}`, boxShadow:SHADOW }}>
               <div style={{ fontSize:13, color:INK, lineHeight:1.55 }}>
                 Two ledger entries that look like the same party: <strong>{s.aName}</strong> and <strong>{s.bName}</strong>
@@ -20679,7 +20717,8 @@ function DataCheckTab({ reqs, setReqs, vendors, setVendors, expenses, setExpense
               </div>
             </div>
           ))}
-          {reqNameIssues.map(s => (
+          {selfNameIssues.length > dcSelfNameIssuesLimit && <LoadMoreSentinel onMore={dcSelfNameIssuesMore} remaining={selfNameIssues.length - dcSelfNameIssuesLimit} />}
+          {reqNameIssues.slice(0, dcReqNameIssuesLimit).map(s => (
             <div key={s.key} style={{ background:SURFACE, borderRadius:16, padding:14, border:`1.5px solid ${AMBER}`, boxShadow:SHADOW }}>
               <div style={{ fontSize:13, color:INK, lineHeight:1.55 }}>
                 A requisition payee that doesn't exactly match any ledger: <strong>{s.from}</strong> — closest ledger name is <strong>{s.to}</strong>
@@ -20696,6 +20735,7 @@ function DataCheckTab({ reqs, setReqs, vendors, setVendors, expenses, setExpense
               </div>
             </div>
           ))}
+          {reqNameIssues.length > dcReqNameIssuesLimit && <LoadMoreSentinel onMore={dcReqNameIssuesMore} remaining={reqNameIssues.length - dcReqNameIssuesLimit} />}
         </div>
       )}
     </div>
