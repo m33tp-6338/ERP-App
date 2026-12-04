@@ -1532,7 +1532,12 @@ function fmtDate(iso){
   const m = t.match(/^(\d{4})-(\d{2})-(\d{2})/);
   return m ? `${m[3]}-${m[2]}-${m[1]}` : t;
 }
-function fmtINR(n){ return (Number(n)||0).toLocaleString("en-IN", { maximumFractionDigits: 2 }); }
+// v6.74 (speed): one shared formatter instead of building a new one on every
+// call - toLocaleString(locale, opts) is defined as exactly this formatter's
+// output, so every figure reads the same; it was simply the single most
+// repeated cost while typing in a search box.
+const _FMT_INR = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 2 });
+function fmtINR(n){ return _FMT_INR.format(Number(n)||0); }
 const PER_MONTH = { Monthly:1, Quarterly:1/3, "Half-Yearly":1/6, Yearly:1/12, "One-time":0 };
 
 // Frequencies arrive from spreadsheets in every possible spelling. Anything we
@@ -2639,6 +2644,46 @@ function SelectCheck({ on, onToggle }){
   );
 }
 
+// v6.74 (speed): long lists draw their first rows straight away and add the
+// next batch automatically as you scroll near the bottom - the list looks and
+// scrolls the same, but a 1,500-entry screen no longer builds 20,000+
+// elements on every tab switch and keystroke. Totals, counts, Select all and
+// search still use every row; only the drawing is staged. resetKey: whatever
+// the list is filtered/sorted/grouped by - changing it starts from the top
+// batch again (data edits deliberately do NOT reset it, so coming back from
+// an entry keeps your place).
+const LIST_BATCH = 150;
+function useListLimit(resetKey){
+  const [limit, setLimit] = useState(LIST_BATCH);
+  const firstRef = React.useRef(true);
+  useEffect(() => {
+    if (firstRef.current) { firstRef.current = false; return; }
+    setLimit(LIST_BATCH);
+  }, [resetKey]);
+  const more = useCallback(() => setLimit(l => l + LIST_BATCH), []);
+  return [limit, more];
+}
+function LoadMoreSentinel({ onMore, remaining }){
+  const ref = React.useRef(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    if (typeof IntersectionObserver === "undefined") { onMore(); return; }
+    const io = new IntersectionObserver(entries => {
+      if (entries.some(e => e.isIntersecting)) onMore();
+    }, { rootMargin: "1200px 0px" });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [onMore, remaining]);
+  return (
+    <button ref={ref} onClick={onMore}
+      style={{ width:"100%", padding:"12px", borderRadius:12, border:`1px dashed ${SAND}`,
+        background:"transparent", color:MUTED, fontSize:13, cursor:"pointer", margin:"4px 0 12px" }}>
+      Showing more… ({remaining} left)
+    </button>
+  );
+}
+
 function SelectAllBar({ count, total, onToggleAll, hint }){
   if (!total) return null;
   return (
@@ -2896,7 +2941,19 @@ function SearchBox({ value, onChange, placeholder }){
 
 // Dates are stored as 2026-08-15 but read as 15-08-2026, so both forms are
 // searchable, along with the month on its own.
+// v6.74 (speed): the search text for a given set of dates never changes, so
+// it is remembered instead of rebuilt for every row on every keystroke.
+const _DATE_TERMS_CACHE = new Map();
 function dateTerms(...dates){
+  const ck = dates.map(d => typeof d + ":" + d).join("\u0001");
+  const hit = _DATE_TERMS_CACHE.get(ck);
+  if (hit !== undefined) return hit;
+  const res = _dateTermsRaw(dates);
+  if (_DATE_TERMS_CACHE.size > 20000) _DATE_TERMS_CACHE.clear();
+  _DATE_TERMS_CACHE.set(ck, res);
+  return res;
+}
+function _dateTermsRaw(dates){
   const out = [];
   dates.filter(Boolean).forEach(d => {
     const t = String(d);
@@ -9774,6 +9831,8 @@ function UtilitiesTab({ utilities, setUtilities, cards, lists, setLists, showToa
     showToast(`Exported ${rows.length} bill(s)`);
   }
 
+  // v6.74 (speed): see useListLimit.
+  const [utilLimit, utilMore] = useListLimit([monthFilter, placeFilter, typeFilter, sortKey, desc, query].join("|"));
   if (editing) {
     return <UtilityForm u={editing} cards={cards} lists={L} setLists={setLists} places={places}
       utilTypes={utilTypes} onCancel={()=>setEditing(null)} onSave={save} />;
@@ -9889,7 +9948,7 @@ function UtilitiesTab({ utilities, setUtilities, cards, lists, setLists, showToa
         <EmptyState text="No utility bills for this filter. Add electricity, water, internet and phone bills here each month." />
       ) : (
         <div style={{ display:"flex", flexDirection:"column", gap:8, marginBottom: selected.size ? 100 : 20 }}>
-          {visible.map(u => {
+          {visible.slice(0, utilLimit).map(u => {
             const out = utilityOutstanding(u);
             const late = u.dueDate && daysUntil(u.dueDate) < 0 && out > 0;
             return (
@@ -9942,6 +10001,7 @@ function UtilitiesTab({ utilities, setUtilities, cards, lists, setLists, showToa
               </div>
             );
           })}
+          {visible.length > utilLimit && <LoadMoreSentinel onMore={utilMore} remaining={visible.length - utilLimit} />}
         </div>
       )}
 
@@ -11128,6 +11188,8 @@ function DieselLogTab({ dieselLog, setDieselLog, dieselLogPurchases, setDieselLo
     showToast("Exported");
   }
 
+  // v6.74 (speed): see useListLimit.
+  const [logLimit, logMore] = useListLimit([mode, monthFilter].join("|"));
   if (editingEntry) return <DieselLogEntryForm v={editingEntry} machines={dieselLogMachines} onCancel={()=>setEditingEntry(null)} onSave={saveEntry} />;
   if (editingPurchase) return <DieselLogPurchaseForm v={editingPurchase} onCancel={()=>setEditingPurchase(null)} onSave={savePurchase} />;
   if (editingMachine) return <DieselLogMachineForm v={editingMachine} onCancel={()=>setEditingMachine(null)} onSave={saveMachine} />;
@@ -11210,7 +11272,7 @@ function DieselLogTab({ dieselLog, setDieselLog, dieselLogPurchases, setDieselLo
       {mode==="log" && (
         visibleLog.length===0 ? <EmptyState text="No diesel issued log entries yet. Add one, or import from Excel." /> :
         <div style={{ display:"flex", flexDirection:"column", gap:8 }}>
-          {visibleLog.map(e => (
+          {visibleLog.slice(0, logLimit).map(e => (
             <div key={e.id} onClick={()=>setEditingEntry(e)} style={rowCard}>
               <div style={{ display:"flex", justifyContent:"space-between", gap:10 }}>
                 <div style={{ fontWeight:700, color:INK }}>{e.machine}</div>
@@ -11224,13 +11286,14 @@ function DieselLogTab({ dieselLog, setDieselLog, dieselLogPurchases, setDieselLo
               <button onClick={(ev)=>{ ev.stopPropagation(); deleteEntry(e); }} style={deleteBtnStyle}>Delete</button>
             </div>
           ))}
+          {visibleLog.length > logLimit && <LoadMoreSentinel onMore={logMore} remaining={visibleLog.length - logLimit} />}
         </div>
       )}
 
       {mode==="purchases" && (
         visiblePurchases.length===0 ? <EmptyState text="No diesel purchases logged yet. Add one, or import from Excel." /> :
         <div style={{ display:"flex", flexDirection:"column", gap:8 }}>
-          {visiblePurchases.map(p => (
+          {visiblePurchases.slice(0, logLimit).map(p => (
             <div key={p.id} onClick={()=>setEditingPurchase(p)} style={rowCard}>
               <div style={{ display:"flex", justifyContent:"space-between", gap:10 }}>
                 <div style={{ fontWeight:700, color:INK }}>{p.party || "Unnamed party"}</div>
@@ -11243,6 +11306,7 @@ function DieselLogTab({ dieselLog, setDieselLog, dieselLogPurchases, setDieselLo
               <button onClick={(ev)=>{ ev.stopPropagation(); deletePurchase(p); }} style={deleteBtnStyle}>Delete</button>
             </div>
           ))}
+          {visiblePurchases.length > logLimit && <LoadMoreSentinel onMore={logMore} remaining={visiblePurchases.length - logLimit} />}
         </div>
       )}
 
@@ -11497,6 +11561,11 @@ function CashTab({ cards, setCards, cashTxns, setCashTxns, cashCounts, setCashCo
     else gs.sort((a,b)=>b.total-a.total);
     return gs.map(g => ({ ...g, label: groupBy === "date" ? fmtDate(g.key) || g.key : g.key }));
   }, [visible, groupBy]);
+  // v6.74 (speed): see useListLimit.
+  const [cashLimit, cashMore] = useListLimit(
+    [cardFilter, monthFilter, onlyMissingBill, sortKey, desc, query, groupBy, balOrder, openCardId].join("|"));
+  const cashRowsTotal = useMemo(() => sections.reduce((n, g) => n + g.rows.length, 0), [sections]);
+  const cardById = useMemo(() => new Map((cards||[]).map(c => [c.id, c])), [cards]);
 
   const catBreak = useMemo(() => {
     const m = {};
@@ -11953,12 +12022,16 @@ function CashTab({ cards, setCards, cashTxns, setCashTxns, cashCounts, setCashCo
             )}
 
             <div style={{ display:"flex", flexDirection:"column", gap:6, marginBottom: selected.size ? 150 : 24 }}>
-              {sections.map(g => (
+              {(() => { let budget = cashLimit; return sections.map(g => {
+                if (budget <= 0) return null;
+                const shownRows = g.rows.length > budget ? g.rows.slice(0, budget) : g.rows;
+                budget -= shownRows.length;
+                return (
                 <React.Fragment key={g.key}>
                   <GroupHead label={g.label} count={g.rows.length} total={g.total}
                     tone={g.total < 0 ? GREEN : INK} />
-                  {g.rows.map(t => {
-                    const card = cards.find(c=>c.id===t.cardId);
+                  {shownRows.map(t => {
+                    const card = cardById.get(t.cardId);
                     const isIn = t.type === "Refill";
                     const noBill = t.type === "Spend" && !t.hasBill;
                     return (
@@ -12007,7 +12080,10 @@ function CashTab({ cards, setCards, cashTxns, setCashTxns, cashCounts, setCashCo
                     );
                   })}
                 </React.Fragment>
-              ))}
+                ); }); })()}
+              {cashRowsTotal > cashLimit && (
+                <LoadMoreSentinel onMore={cashMore} remaining={cashRowsTotal - cashLimit} />
+              )}
             </div>
           </React.Fragment>
         )}
@@ -12908,10 +12984,19 @@ function PayrollRow({ row, month, onGenerate }){
 }
 
 /* ================= REPORTS: MONTHLY STATEMENT & SITE SUMMARY ================= */
+// v6.74 (speed): same text as before, remembered per "YYYY-MM" - it was
+// rebuilt for every row on every search keystroke (via dateTerms).
+const _MONTH_LABEL_CACHE = new Map();
+const _FMT_MONTH_LONG = new Intl.DateTimeFormat("en-IN", { month:"long", year:"numeric" });
 function monthLabel(ym){
   if (!ym) return "";
+  const hit = _MONTH_LABEL_CACHE.get(ym);
+  if (hit !== undefined) return hit;
   const [y,m] = ym.split("-");
-  return new Date(Number(y), Number(m)-1, 1).toLocaleDateString("en-IN", { month:"long", year:"numeric" });
+  const out = _FMT_MONTH_LONG.format(new Date(Number(y), Number(m)-1, 1));
+  if (_MONTH_LABEL_CACHE.size > 5000) _MONTH_LABEL_CACHE.clear();
+  _MONTH_LABEL_CACHE.set(ym, out);
+  return out;
 }
 function groupSum(rows, keyFn){
   const map = {};
