@@ -52,7 +52,7 @@
 <script type="text/babel" data-presets="react">
 const { useState, useEffect, useCallback, useMemo } = React;
 
-const APP_VERSION = "6.74";
+const APP_VERSION = "6.75";
 
 /* ---------- Google Drive backup ----------
    Paste your own OAuth Client ID below (from Google Cloud Console — see README.md,
@@ -80,6 +80,12 @@ const GOOGLE_DRIVE_APP_ID = "60621934527";
 
 /* Newest first. Add a block each time something changes. */
 const CHANGELOG = [
+  { v:"6.75", date:"2026-12-06", title:"A name corrected in Excel now updates the existing payment instead of adding a second one - even when several people were paid the same amount that day", items:[
+    "Trigger: Akshay Kumar Jangid was corrected to Akshay Kumar Rajotiya in Payment to be done, and every month's salary came in again as a new entry, leaving both names in Payment Register.",
+    "Root cause, confirmed against the real sheet: the name-correction match (v6.62) only trusted Date + Site + Amount when exactly ONE payment in the app shared it. Salaries are paid in batches - on 06/10/26 six people at SANGANER got the identical Rs 35,000, and even 02/11/26's Rs 31,455 was shared with Ajay Singh - so it always saw 2 to 6 candidates, refused to guess, and added the corrected row as new.",
+    "Fixed: that match now runs after every other row has found its own exact match, so colleagues whose names didn't change no longer count as candidates. When only one is left over it is used - but only if it is plausibly the same person: same bank account when both have one, otherwise a shared name word that isn't a common one like Kumar or Singh. A leaver and a new joiner paid the same amount are never mixed up. Same fix in Import from Excel.",
+    "Clean-up: the old-spelling copies already created show up on the next sync in the \"No longer in this sheet\" list, marked \"Old spelling - same payment is already in the app as ...\". Nothing is deleted unless you tick it.",
+  ]},
   { v:"6.74", date:"2026-12-04", title:"Amount After TDS now counts everywhere, and Cash & Card sync reads cash books like Cashbook JPS", items:[
     "TDS: wherever a requisition has an Amount After TDS, that net figure is now what is counted and shown - To Pay, Pending, Approved and On Hold totals, Requests and Payments lists, vendor ledgers (payable/on hold), partner dues, Site Summary, Monthly Statement (raised, outstanding, by site/category/mode), Overview charts and selection totals. The billed Amount still shows underneath as \"Billed ₹X · TDS ₹Y deducted\", and Excel exports keep their separate Amount / Amount After TDS columns.",
     "Fixed: marking several To Pay requisitions as paid in one go replaced the net-of-TDS figure with the full billed Amount. It now keeps the Amount After TDS.",
@@ -4882,6 +4888,82 @@ function ERPApp(){
     // Requisitions/Register, generalising v6.63's Office Master-only check.
     const matchedThisSyncReq = new Set();
 
+    // v6.75: everything that happens once a sheet row's match is decided
+    // (or it's decided there is none) - unchanged from before, just moved
+    // into one function so the deferred soft-match pass below can reuse it.
+    const deferredSoftReq = [];
+    const exactPairsReq = [];
+    const finishReqRow = (c, out, k, sheetHasNet, existing) => {
+        if (existing) {
+          matchedThisSyncReq.add(existing.id);
+          const canPromoteToPaid = out.paymentStatus === "Paid"
+            && existing.paymentStatus !== "Paid"
+            && existing.paymentStatus !== "On Hold"
+            && !updatedIds.has(existing.id);
+
+          const fieldPatch = {};
+          CORRECTABLE_FIELDS.forEach(f => {
+            const v = out[f];
+            if (v !== "" && v !== undefined && v !== null && String(v) !== String(existing[f] ?? "")) fieldPatch[f] = v;
+          });
+          // v6.67: backfill reqSyncSourceId whenever it's missing or stale, so a
+          // requisition synced before this version (or re-matched from a
+          // since-recreated source) still becomes eligible for the "No longer
+          // in this sheet" check below without every old row needing a touch
+          // by hand - same approach as Expenses' v6.63 backfill.
+          if (existing.reqSyncSourceId !== out.reqSyncSourceId) fieldPatch.reqSyncSourceId = out.reqSyncSourceId;
+          if (canPromoteToPaid) {
+            fieldPatch.paymentStatus = "Paid";
+            fieldPatch.paymentDate = out.paymentDate || existing.paymentDate || out.date;
+            fieldPatch.paidFromDateColumn = !!out.paidFromDateColumn;
+            fieldPatch.paidDateAssumed = !!out.paidDateAssumed;
+            // v6.55: only carried over on this one legitimate Pending->Paid
+            // transition, same conservative rule Amount itself already
+            // follows — never silently rewritten on a later resync of an
+            // already-Paid row.
+            if (out.paidAmount !== undefined && out.paidAmount !== "") {
+              fieldPatch.paidAmount = out.paidAmount;
+              fieldPatch.tdsAmount = out.tdsAmount || "";
+            }
+          }
+          // v6.74: Amount After TDS filled in (or changed) in the sheet AFTER this
+          // requisition was already in the app never reached it before - only
+          // the Pending->Paid step above copied it across. Now refreshed on any
+          // resync, but only where the stored paid figure is plainly not a
+          // hand-recorded part payment: blank, already TDS-derived, or simply
+          // equal to the billed Amount. A genuine manual part payment (no TDS,
+          // different from Amount) is still never touched.
+          if (sheetHasNet && !canPromoteToPaid && !updatedIds.has(existing.id)) {
+            const ep = existing.paidAmount;
+            const epBlank = ep === "" || ep === null || ep === undefined;
+            const safeToRefresh = epBlank || Number(existing.tdsAmount||0) > 0
+              || Number(ep) === Number(existing.amount||0);
+            const newTds = out.tdsAmount || "";
+            if (safeToRefresh && (String(ep ?? "") !== String(out.paidAmount) || String(existing.tdsAmount ?? "") !== String(newTds))) {
+              fieldPatch.paidAmount = out.paidAmount;
+              fieldPatch.tdsAmount = newTds;
+            }
+          }
+
+          if (Object.keys(fieldPatch).length) {
+            updatedIds.add(existing.id);
+            toUpdate.push({ id: existing.id, source: c.source, existing, data: out, patch: fieldPatch });
+          } else {
+            duplicates.push({ data:out, source:c.source, why:"already in the app" });
+          }
+          return;
+        }
+        if (seenKeys.has(k)) { duplicates.push({ data:out, source:c.source, why:"repeated inside this sync" }); return; }
+        seenKeys.add(k);
+
+        if (out.paymentStatus === "Paid") {
+          const nameMatches = activeRecurring.filter(r =>
+            String(r.name||"").trim().toLowerCase() === String(out.name||"").trim().toLowerCase());
+          if (nameMatches.length === 1) out.__recurringMatchId = nameMatches[0].id;
+        }
+        toAdd.push({ data:out, source:c.source });
+    };
+
     collected.forEach((c, i) => {
       const { out, problems } = mapRowGeneric(c.row, tpl, map);
       if (problems.length) { errors.push({ source:c.source, rowNum:i+2, why:`missing ${problems.join(", ")}` }); return; }
@@ -4935,97 +5017,70 @@ function ERPApp(){
       const k = sheetDupKey(out);
       const refKey = out.refNo ? String(out.refNo).trim().toLowerCase() : "";
       const byRef = refKey ? existingByRefNo.get(refKey) : null;
-      let existing = (byRef && !updatedIds.has(byRef.id)) ? byRef : existingByKey.get(k);
+      const existing = (byRef && !updatedIds.has(byRef.id)) ? byRef : existingByKey.get(k);
 
-      // v6.62: the actual fix for "I corrected a misspelled name in the
-      // sheet and it came in as a second entry". Ref No. and dupKey (even
-      // alias-resolved above) both missed — try once more on Date + Site +
-      // Amount alone, leaving Name out of the key entirely. The very first
-      // time a name is corrected there is no alias on file yet for the line
-      // above to resolve through, so this is the safety net for exactly
-      // that first correction; once it succeeds, CORRECTABLE_FIELDS below
-      // (which already includes "name") brings the stored requisition's
-      // name in line with the sheet, so every later resync matches by
-      // dupKey alone with no alias needed. Only trusted when precisely ONE
-      // not-yet-matched requisition shares Date+Site+Amount — two labourers
-      // paid the identical wage on the same day at the same site is a
-      // perfectly ordinary thing to see in this data, so an ambiguous soft
-      // match is left alone and falls through to "new payment" below,
-      // exactly as it always has.
-      if (!existing) {
-        const softKey = [matchDate(out), String(out.site||"").trim().toLowerCase(), Number(out.amount||0)].join("|");
-        const softCandidates = reqs.filter(r => !updatedIds.has(r.id)
-          && [matchDate(r), String(r.site||"").trim().toLowerCase(), Number(r.amount||0)].join("|") === softKey);
-        if (softCandidates.length === 1) existing = softCandidates[0];
+      // v6.75: no exact match (Ref No. / alias-resolved dupKey) - this row is
+      // set aside and only tried against the Date+Site+Amount soft match
+      // AFTER every other row in this sync has claimed its own exact match.
+      // See the second pass just below this loop for why.
+      if (!existing) { deferredSoftReq.push({ c, out, k, sheetHasNet }); return; }
+      exactPairsReq.push({ out, existing });
+      finishReqRow(c, out, k, sheetHasNet, existing);
+    });
+
+    // v6.75: the real reason a corrected name still came in as a second
+    // entry (reported with Akshay Kumar Jangid -> Akshay Kumar Rajotiya,
+    // every month duplicated). v6.62's soft match only trusted Date+Site+
+    // Amount when exactly ONE requisition in the whole app shared it - but
+    // salary rows are paid in batches: on 06/10/26 at SANGANER six people
+    // were paid the identical Rs 35,000, and even 02/11/26's Rs 31,455 was
+    // shared with one other employee. So the candidate count was always 2-6,
+    // the guard declined every time, and the corrected row was added as new
+    // while the old-spelling one was left untouched - in every single month.
+    // Fix: the soft match now runs as a second pass, after every exact match
+    // in this sync has claimed its own existing requisition (five of those
+    // six were matched by their own unchanged names), and only the still-
+    // unclaimed ones count as candidates. When the old one-candidate rule
+    // already applied it works exactly as before; the newly-possible case
+    // (several shared the key, but only one is left unclaimed) additionally
+    // requires the two to plausibly be the same person - same bank account
+    // when both rows carry one, otherwise a shared name word that isn't a
+    // common one like Kumar/Singh - and only one unmatched incoming row with
+    // that key, so a leaver's row is never renamed to a new joiner's.
+    const reqSoftKey = (r) => [matchDate(r), String(r.site||"").trim().toLowerCase(), Number(r.amount||0)].join("|");
+    const deferredSoftCount = new Map();
+    deferredSoftReq.forEach(d => { const sk = reqSoftKey(d.out); deferredSoftCount.set(sk, (deferredSoftCount.get(sk)||0) + 1); });
+    deferredSoftReq.forEach(({ c, out, k, sheetHasNet }) => {
+      let existing = null;
+      if (!seenKeys.has(k)) {
+        const sk = reqSoftKey(out);
+        const sharing = reqs.filter(r => reqSoftKey(r) === sk);
+        const open = sharing.filter(r => !matchedThisSyncReq.has(r.id) && !updatedIds.has(r.id));
+        if (sharing.length === 1 && open.length === 1) existing = open[0];
+        else if (open.length === 1 && deferredSoftCount.get(sk) === 1 && samePayeeLikely(out, open[0], nameAliases)) existing = open[0];
       }
-      if (existing) {
-        matchedThisSyncReq.add(existing.id);
-        const canPromoteToPaid = out.paymentStatus === "Paid"
-          && existing.paymentStatus !== "Paid"
-          && existing.paymentStatus !== "On Hold"
-          && !updatedIds.has(existing.id);
+      finishReqRow(c, out, k, sheetHasNet, existing);
+    });
 
-        const fieldPatch = {};
-        CORRECTABLE_FIELDS.forEach(f => {
-          const v = out[f];
-          if (v !== "" && v !== undefined && v !== null && String(v) !== String(existing[f] ?? "")) fieldPatch[f] = v;
-        });
-        // v6.67: backfill reqSyncSourceId whenever it's missing or stale, so a
-        // requisition synced before this version (or re-matched from a
-        // since-recreated source) still becomes eligible for the "No longer
-        // in this sheet" check below without every old row needing a touch
-        // by hand - same approach as Expenses' v6.63 backfill.
-        if (existing.reqSyncSourceId !== out.reqSyncSourceId) fieldPatch.reqSyncSourceId = out.reqSyncSourceId;
-        if (canPromoteToPaid) {
-          fieldPatch.paymentStatus = "Paid";
-          fieldPatch.paymentDate = out.paymentDate || existing.paymentDate || out.date;
-          fieldPatch.paidFromDateColumn = !!out.paidFromDateColumn;
-          fieldPatch.paidDateAssumed = !!out.paidDateAssumed;
-          // v6.55: only carried over on this one legitimate Pending->Paid
-          // transition, same conservative rule Amount itself already
-          // follows — never silently rewritten on a later resync of an
-          // already-Paid row.
-          if (out.paidAmount !== undefined && out.paidAmount !== "") {
-            fieldPatch.paidAmount = out.paidAmount;
-            fieldPatch.tdsAmount = out.tdsAmount || "";
-          }
-        }
-        // v6.74: Amount After TDS filled in (or changed) in the sheet AFTER this
-        // requisition was already in the app never reached it before - only
-        // the Pending->Paid step above copied it across. Now refreshed on any
-        // resync, but only where the stored paid figure is plainly not a
-        // hand-recorded part payment: blank, already TDS-derived, or simply
-        // equal to the billed Amount. A genuine manual part payment (no TDS,
-        // different from Amount) is still never touched.
-        if (sheetHasNet && !canPromoteToPaid && !updatedIds.has(existing.id)) {
-          const ep = existing.paidAmount;
-          const epBlank = ep === "" || ep === null || ep === undefined;
-          const safeToRefresh = epBlank || Number(existing.tdsAmount||0) > 0
-            || Number(ep) === Number(existing.amount||0);
-          const newTds = out.tdsAmount || "";
-          if (safeToRefresh && (String(ep ?? "") !== String(out.paidAmount) || String(existing.tdsAmount ?? "") !== String(newTds))) {
-            fieldPatch.paidAmount = out.paidAmount;
-            fieldPatch.tdsAmount = newTds;
-          }
-        }
-
-        if (Object.keys(fieldPatch).length) {
-          updatedIds.add(existing.id);
-          toUpdate.push({ id: existing.id, source: c.source, existing, data: out, patch: fieldPatch });
-        } else {
-          duplicates.push({ data:out, source:c.source, why:"already in the app" });
-        }
-        return;
+    // v6.75: clean-up for the duplicates the bug above already created. An
+    // existing requisition nothing in this sync matched, sharing Date+Site+
+    // Amount with a sheet row that DID match exactly (the corrected-name
+    // copy), and plausibly the same payee (same account, or a shared
+    // uncommon name word) - that's the old-spelling leftover. Offered on
+    // the same opt-in "No longer in this sheet" list (starts unticked, you
+    // tick what to delete), never removed automatically.
+    const staleSpellingReq = [];
+    const staleSeen = new Set();
+    exactPairsReq.forEach(({ out, existing: kept }) => {
+      const sk = reqSoftKey(out);
+      const stale = reqs.filter(r => r.id !== kept.id && reqSoftKey(r) === sk
+        && !matchedThisSyncReq.has(r.id) && !staleSeen.has(r.id)
+        && String(r.name||"").trim().toLowerCase() !== String(out.name||"").trim().toLowerCase()
+        && samePayeeLikely(out, r, nameAliases));
+      if (stale.length === 1) {
+        staleSeen.add(stale[0].id);
+        staleSpellingReq.push({ existing: stale[0], reason: `Old spelling - same payment is already in the app as ${out.name}` });
       }
-      if (seenKeys.has(k)) { duplicates.push({ data:out, source:c.source, why:"repeated inside this sync" }); return; }
-      seenKeys.add(k);
-
-      if (out.paymentStatus === "Paid") {
-        const nameMatches = activeRecurring.filter(r =>
-          String(r.name||"").trim().toLowerCase() === String(out.name||"").trim().toLowerCase());
-        if (nameMatches.length === 1) out.__recurringMatchId = nameMatches[0].id;
-      }
-      toAdd.push({ data:out, source:c.source });
     });
 
     // v6.67: "No longer in this sheet" for Requisitions/Register - a
@@ -5038,9 +5093,12 @@ function ERPApp(){
     // before this field existed and never since re-confirmed) is never a
     // candidate.
     const syncedSourceIdsReq = new Set((list||[]).map(sh => sh.id).filter(Boolean));
-    const toRemove = reqs
-      .filter(r => r.reqSyncSourceId && syncedSourceIdsReq.has(r.reqSyncSourceId) && !matchedThisSyncReq.has(r.id))
-      .map(r => ({ existing:r }));
+    const toRemove = [
+      ...staleSpellingReq,
+      ...reqs
+        .filter(r => r.reqSyncSourceId && syncedSourceIdsReq.has(r.reqSyncSourceId) && !matchedThisSyncReq.has(r.id) && !staleSeen.has(r.id))
+        .map(r => ({ existing:r })),
+    ];
 
     queueResult({ kind, toAdd, toUpdate, toRemove, duplicates, errors, failures, missing, map, headers, list, fileReport, skippedFiles, seenFiles, notes, newMasterEntries, masterAccountFlags });
   }, [lists, expenses, reqs, recurring, cards, cashTxns, machines, diesel, dieselLog, dieselLogPurchases, dieselLogMachines, vendors, nameAliases]);
@@ -13984,7 +14042,9 @@ function SheetSyncTab({ sheets, setSheets, reqs, setReqs, vendors, setVendors, l
                   border:`2px solid ${skip.has("r"+i) ? RED : "#C7D0DE"}` }}>
                   {skip.has("r"+i) && <Icon name="check" size={11} color="#fff" />}
                 </div>
-                <span>{syncKindMeta(preview.kind).describe(r.existing)}</span>
+                <span>{syncKindMeta(preview.kind).describe(r.existing)}
+                  {r.reason && <span style={{ display:"block", fontSize:11.5, color:AMBER, fontWeight:600, marginTop:2 }}>{r.reason}</span>}
+                </span>
               </div>
             ))}
           </div>
@@ -16720,6 +16780,17 @@ function ImportTab({ focusKind, clearFocus, presetCardId, vendors, setVendors, r
     const existingKeys = new Set((kind === "requisitions" || kind === "register") ? reqs.map(importDupKeyAliased) : []);
     const seenKeys = new Set();
     const usedSoftReqIds = new Set();   // v6.62: see the name-correction soft match below
+    // v6.75: which existing requisitions this file's rows already claim by an
+    // exact match (Ref No. or key), so the deferred soft match below only
+    // ever counts the ones left over - same fix as the live sync.
+    const reqIdsByImportKey = new Map();
+    if (kind === "requisitions" || kind === "register") reqs.forEach(r => {
+      const key = importDupKeyAliased(r);
+      if (!reqIdsByImportKey.has(key)) reqIdsByImportKey.set(key, []);
+      reqIdsByImportKey.get(key).push(r.id);
+    });
+    const claimedImportReqIds = new Set();
+    const deferredImportSoft = [];
     // v6.50: matches an existing expense by Paid By + Amount + Description +
     // Sub-Category only — deliberately NOT Date — so a corrected Date in the
     // source file is recognised as "this same expense, corrected" instead of
@@ -17138,36 +17209,43 @@ function ImportTab({ focusKind, clearFocus, presetCardId, vendors, setVendors, r
         settleRequisitionDates(out);
         settleTDS(out);
         const existing = out.refNo ? reqs.find(r => r.refNo && r.refNo.toLowerCase() === out.refNo.toLowerCase()) : null;
-        if (existing) { toUpdate.push({ existing, data:out, rowNum:i+offset }); return; }
+        if (existing) { claimedImportReqIds.add(existing.id); toUpdate.push({ existing, data:out, rowNum:i+offset }); return; }
         if (out.refNo && seenRefs.has(out.refNo.toLowerCase())) {
           errors.push({ rowNum:i+offset, why:`duplicate Ref No. ${out.refNo} inside this file` });
           return;
         }
         if (out.refNo) seenRefs.add(out.refNo.toLowerCase());
         const k = importDupKeyAliased(out);
-        if (existingKeys.has(k)) { duplicates.push({ data:out, rowNum:i+offset, why:"already in the app" }); return; }
+        if (existingKeys.has(k)) {
+          (reqIdsByImportKey.get(k) || []).forEach(id => claimedImportReqIds.add(id));
+          duplicates.push({ data:out, rowNum:i+offset, why:"already in the app" }); return;
+        }
         if (seenKeys.has(k)) { duplicates.push({ data:out, rowNum:i+offset, why:"repeated in this file" }); return; }
         seenKeys.add(k);
+        // v6.75: decided after the whole file has claimed its exact matches.
+        deferredImportSoft.push({ out, rowNum:i+offset });
+        return;
 
-        // v6.62: no Ref No. and no exact dupKey match - try once more on
-        // Date + Site + Amount alone, leaving Name out of the key entirely.
-        // Same fix, and the same ambiguity safeguard, as the live Google
-        // Sheets sync's identical addition (see its comment) — this is the
-        // "Import from Excel" copy of it, for a name corrected in a file
-        // that gets re-uploaded by hand instead of synced live. Only
-        // trusted when precisely ONE not-yet-matched requisition shares
-        // Date+Site+Amount.
-        const softKey = [matchDate(out), String(out.site||"").trim().toLowerCase(), Number(out.amount||0)].join("|");
-        const softCandidates = reqs.filter(r => !usedSoftReqIds.has(r.id)
-          && [matchDate(r), String(r.site||"").trim().toLowerCase(), Number(r.amount||0)].join("|") === softKey);
-        if (softCandidates.length === 1) {
-          usedSoftReqIds.add(softCandidates[0].id);
-          toUpdate.push({ existing:softCandidates[0], data:out, rowNum:i+offset });
-          return;
-        }
-
-        toAdd.push({ data:out, rowNum:i+offset });
       }
+    });
+    // v6.62 + v6.75: rows with no Ref No. and no exact match get one more
+    // try on Date + Site + Amount alone (Name left out), for a name corrected
+    // in a re-uploaded file. Runs only now, after every row in the file has
+    // claimed its own exact match, so the people paid the identical amount
+    // the same day under their unchanged names don't count as candidates -
+    // see the live sync's identical second pass for the full reasoning.
+    const importSoftKey = (r) => [matchDate(r), String(r.site||"").trim().toLowerCase(), Number(r.amount||0)].join("|");
+    const importSoftCount = new Map();
+    deferredImportSoft.forEach(d => { const sk = importSoftKey(d.out); importSoftCount.set(sk, (importSoftCount.get(sk)||0) + 1); });
+    deferredImportSoft.forEach(({ out, rowNum }) => {
+      const sk = importSoftKey(out);
+      const sharing = reqs.filter(r => importSoftKey(r) === sk);
+      const open = sharing.filter(r => !usedSoftReqIds.has(r.id) && !claimedImportReqIds.has(r.id));
+      const pick = (sharing.length === 1 && open.length === 1) ? open[0]
+        : (open.length === 1 && importSoftCount.get(sk) === 1 && samePayeeLikely(out, open[0], nameAliases)) ? open[0]
+        : null;
+      if (pick) { usedSoftReqIds.add(pick.id); toUpdate.push({ existing:pick, data:out, rowNum }); }
+      else toAdd.push({ data:out, rowNum });
     });
     // the second half of any row that carried both a debit and a credit
     if (extraCashRows.length) toAdd.push(...extraCashRows);
@@ -18177,6 +18255,29 @@ function settleTDS(out){
 // purposes only - it is never used for display or storage. dupKey() picks
 // this up automatically, and so does masterRowKey() below (it's built from
 // dupKey()), which keeps the Master write-back's row matching in sync too.
+// v6.75: "is this plausibly the same payee?" - used only to back up the
+// Date+Site+Amount soft match when several payments share that key (see the
+// requisitions buildPreview). Bank account decides it whenever both rows
+// carry one (digits/letters only, so "{2012...}" and "2012..." agree).
+// Otherwise: an exact or alias-confirmed name, or one shared name word of 3+
+// letters that isn't a very common one (Kumar, Singh...) - so "Akshay Kumar
+// Jangid"/"Akshay Kumar Rajotiya" and "Y. RAGHU"/"Yedla Raghu" agree, while
+// "Ravi Kumar"/"Akshay Kumar" do not.
+const COMMON_NAME_WORDS = new Set(["kumar","kumari","singh","devi","bhai","ben","behen","lal","ram","chand","prasad","mohd","shri","sri","smt","mrs"]);
+function payeeNameWords(n){
+  return String(n||"").toLowerCase().split(/[^a-z]+/).filter(w => w.length >= 3 && !COMMON_NAME_WORDS.has(w));
+}
+function samePayeeLikely(a, b, aliases){
+  const accA = String((a && a.accNo) || "").replace(/[^0-9a-z]/gi, "").toLowerCase();
+  const accB = String((b && b.accNo) || "").replace(/[^0-9a-z]/gi, "").toLowerCase();
+  if (accA && accB) return accA === accB;
+  const na = String(resolveAliasName(a && a.name, aliases) || "").trim().toLowerCase();
+  const nb = String(resolveAliasName(b && b.name, aliases) || "").trim().toLowerCase();
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+  const wb = new Set(payeeNameWords(nb));
+  return payeeNameWords(na).some(w => wb.has(w));
+}
 function matchDate(r){
   return r.dateFromPayment ? "" : String(r.date||"").trim();
 }
