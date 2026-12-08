@@ -52,7 +52,7 @@
 <script type="text/babel" data-presets="react">
 const { useState, useEffect, useCallback, useMemo } = React;
 
-const APP_VERSION = "6.75";
+const APP_VERSION = "6.76";
 
 /* ---------- Google Drive backup ----------
    Paste your own OAuth Client ID below (from Google Cloud Console — see README.md,
@@ -80,6 +80,12 @@ const GOOGLE_DRIVE_APP_ID = "60621934527";
 
 /* Newest first. Add a block each time something changes. */
 const CHANGELOG = [
+  { v:"6.76", date:"2026-12-08", title:"Keep only the categories from Payment to be done, Master and Office Master", items:[
+    "New in Settings → Categories & sub-categories: \"Keep only categories from Payment to be done, Master & Office Master\". It reads the categories and sub-categories actually used by the rows those sync sheets brought in, shows what will be removed and kept, and on OK removes every other category and sub-category from the dropdown lists.",
+    "Your entries are not changed - a saved payment, expense or cash entry keeps its category even if that category leaves the list (same as the bin button always worked).",
+    "So removed ones don't creep back: after the clean-up, Cash & Card and Rent & EMI syncs and Import from Excel no longer add new categories to the lists. Payment to be done, Master and Office Master syncs still do (Office Master now adds its sub-categories too), and so does + Add new. A \"Turn off\" link under the button switches this back.",
+    "Sync all three sheets once before using it - rows are matched to their sheet during a sync, and a sheet with no synced rows yet is called out in a warning before anything is removed.",
+  ]},
   { v:"6.75", date:"2026-12-06", title:"A name corrected in Excel now updates the existing payment instead of adding a second one - even when several people were paid the same amount that day", items:[
     "Trigger: Akshay Kumar Jangid was corrected to Akshay Kumar Rajotiya in Payment to be done, and every month's salary came in again as a new entry, leaving both names in Payment Register.",
     "Root cause, confirmed against the real sheet: the name-correction match (v6.62) only trusted Date + Site + Amount when exactly ONE payment in the app shared it. Salaries are paid in batches - on 06/10/26 six people at SANGANER got the identical Rs 35,000, and even 02/11/26's Rs 31,455 was shared with Ajay Singh - so it always saw 2 to 6 candidates, refused to guess, and added the corrected row as new.",
@@ -5268,10 +5274,17 @@ function ERPApp(){
 
       const L = lists || DEFAULT_LISTS;
       const nl = { ...L, sites:[...(L.sites||[])], categories:[...(L.categories||[])],
+                   subCategories:{...(L.subCategories||{})},
                    expenseTypes:[...(L.expenseTypes||DEFAULT_LISTS.expenseTypes)], people:[...(L.people||[])] };
       added.forEach(d => {
         if (d.site && !nl.sites.includes(d.site)) nl.sites.push(d.site);
         if (d.category && !nl.categories.includes(d.category)) nl.categories.push(d.category);
+        // v6.76: with "categories from sheets only" on, Office Master is one of the
+        // three sources the lists follow, so its sub-categories are kept in step too.
+        if (L.categoriesFromSheetsOnly && d.category && d.subCategory) {
+          const cur = nl.subCategories[d.category] || [];
+          if (!cur.includes(d.subCategory)) nl.subCategories[d.category] = [...cur, d.subCategory].sort();
+        }
         if (d.expenseType && !nl.expenseTypes.includes(d.expenseType)) nl.expenseTypes.push(d.expenseType);
         if (d.paidBy && !nl.people.includes(d.paidBy)) nl.people.push(d.paidBy);
       });
@@ -5323,8 +5336,8 @@ function ERPApp(){
       const nl = { ...L, sites:[...(L.sites||[])], categories:[...(L.categories||[])], subCategories:{...(L.subCategories||{})} };
       added.forEach(d => {
         if (d.site && !nl.sites.includes(d.site)) nl.sites.push(d.site);
-        if (d.category && !nl.categories.includes(d.category)) nl.categories.push(d.category);
-        if (d.category && d.subCategory) {
+        if (!(L.categoriesFromSheetsOnly) && d.category && !nl.categories.includes(d.category)) nl.categories.push(d.category);
+        if (!(L.categoriesFromSheetsOnly) && d.category && d.subCategory) {
           const cur = nl.subCategories[d.category] || [];
           if (!cur.includes(d.subCategory)) nl.subCategories[d.category] = [...cur, d.subCategory].sort();
         }
@@ -5497,9 +5510,9 @@ function ERPApp(){
                    subCategories:{...(L.subCategories||{})}, types:[...(L.types||DEFAULT_LISTS.types)] };
       [...added, ...keptToUpdate.map(u=>u.data)].forEach(d => {
         if (d.site && !nl.sites.includes(d.site)) nl.sites.push(d.site);
-        if (d.category && !nl.categories.includes(d.category)) nl.categories.push(d.category);
+        if (!(L.categoriesFromSheetsOnly) && d.category && !nl.categories.includes(d.category)) nl.categories.push(d.category);
         if (d.type && !nl.types.includes(d.type)) nl.types.push(d.type);
-        if (d.category && d.subCategory) {
+        if (!(L.categoriesFromSheetsOnly) && d.category && d.subCategory) {
           const cur = nl.subCategories[d.category] || [];
           if (!cur.includes(d.subCategory)) nl.subCategories[d.category] = [...cur, d.subCategory].sort();
         }
@@ -17455,8 +17468,8 @@ function ImportTab({ focusKind, clearFocus, presetCardId, vendors, setVendors, r
       const nl = { ...L, sites:[...(L.sites||[])], categories:[...(L.categories||[])], subCategories:{...(L.subCategories||{})} };
       added.forEach(d => {
         if (d.site && !nl.sites.includes(d.site)) nl.sites.push(d.site);
-        if (d.category && !nl.categories.includes(d.category)) nl.categories.push(d.category);
-        if (d.category && d.subCategory) {
+        if (!(L.categoriesFromSheetsOnly) && d.category && !nl.categories.includes(d.category)) nl.categories.push(d.category);
+        if (!(L.categoriesFromSheetsOnly) && d.category && d.subCategory) {
           const cur = nl.subCategories[d.category] || [];
           if (!cur.includes(d.subCategory)) nl.subCategories[d.category] = [...cur, d.subCategory].sort();
         }
@@ -17506,7 +17519,7 @@ function ImportTab({ focusKind, clearFocus, presetCardId, vendors, setVendors, r
                    expenseTypes:[...(L.expenseTypes||DEFAULT_LISTS.expenseTypes)], people:[...(L.people||[])] };
       added.forEach(d => {
         if (d.site && !nl.sites.includes(d.site)) nl.sites.push(d.site);
-        if (d.category && !nl.categories.includes(d.category)) nl.categories.push(d.category);
+        if (!(L.categoriesFromSheetsOnly) && d.category && !nl.categories.includes(d.category)) nl.categories.push(d.category);
         if (d.expenseType && !nl.expenseTypes.includes(d.expenseType)) nl.expenseTypes.push(d.expenseType);
         if (d.paidBy && !nl.people.includes(d.paidBy)) nl.people.push(d.paidBy);
       });
@@ -17593,9 +17606,9 @@ function ImportTab({ focusKind, clearFocus, presetCardId, vendors, setVendors, r
                    subCategories:{...(L.subCategories||{})}, types:[...(L.types||DEFAULT_LISTS.types)] };
       [...added, ...kept.toUpdate.map(u=>u.data)].forEach(d => {
         if (d.site && !nl.sites.includes(d.site)) nl.sites.push(d.site);
-        if (d.category && !nl.categories.includes(d.category)) nl.categories.push(d.category);
+        if (!(L.categoriesFromSheetsOnly) && d.category && !nl.categories.includes(d.category)) nl.categories.push(d.category);
         if (d.type && !nl.types.includes(d.type)) nl.types.push(d.type);
-        if (d.category && d.subCategory) {
+        if (!(L.categoriesFromSheetsOnly) && d.category && d.subCategory) {
           const cur = nl.subCategories[d.category] || [];
           if (!cur.includes(d.subCategory)) nl.subCategories[d.category] = [...cur, d.subCategory].sort();
         }
@@ -17674,8 +17687,8 @@ function ImportTab({ focusKind, clearFocus, presetCardId, vendors, setVendors, r
       const nl = { ...L, sites:[...L.sites], categories:[...L.categories], subCategories:{...L.subCategories} };
       [...kept.toAdd, ...kept.toUpdate].forEach(({data}) => {
         if (data.site && !nl.sites.includes(data.site)) nl.sites.push(data.site);
-        if (data.category && !nl.categories.includes(data.category)) nl.categories.push(data.category);
-        if (data.category && data.subCategory) {
+        if (!(L.categoriesFromSheetsOnly) && data.category && !nl.categories.includes(data.category)) nl.categories.push(data.category);
+        if (!(L.categoriesFromSheetsOnly) && data.category && data.subCategory) {
           const cur = nl.subCategories[data.category] || [];
           if (!cur.includes(data.subCategory)) nl.subCategories[data.category] = [...cur, data.subCategory].sort();
         }
@@ -21416,7 +21429,7 @@ function SettingsTab({ settings, setSettings, vendors, reqs, recurring, expenses
       <PinSettings settings={settings} setSettings={setSettings} showToast={showToast} />
 
       {/* ---- MANAGE LISTS ---- */}
-      <ListManager lists={lists} setLists={setLists} reqs={reqs} showToast={showToast} />
+      <ListManager lists={lists} setLists={setLists} reqs={reqs} expenses={expenses} sheets={sheets} showToast={showToast} />
 
       {/* ---- GST ---- */}
       <div style={{ background:SURFACE, borderRadius:20, padding:20, border:`1px solid ${SAND}`, boxShadow:SHADOW }}>
@@ -21572,9 +21585,73 @@ function PinSettings({ settings, setSettings, showToast }){
   );
 }
 
-function ListManager({ lists, setLists, reqs, showToast }){
+function ListManager({ lists, setLists, reqs, expenses, sheets, showToast }){
   const L = lists || DEFAULT_LISTS;
   const [openCat, setOpenCat] = useState("");
+
+  // v6.76: "keep only the categories in Payment to be done, Office Master and
+  // Master". Those three are this app's Requisitions/Register and Expenses
+  // sync sources; every row they bring in is tagged with its source id
+  // (reqSyncSourceId v6.67, officeMasterSourceId v6.63, refreshed on every
+  // sync), so the categories/sub-categories they actually use are read from
+  // those tagged rows - no guessing from names.
+  const catKeep = useMemo(() => {
+    const srcs = (sheets||[]).filter(sh => sh && sh.id && ["requisitions","register","expenses"].includes(sh.kind));
+    const byId = new Map(srcs.map(sh => [sh.id, sh]));
+    const rowsPer = new Map(srcs.map(sh => [sh.id, 0]));
+    const cats = new Set(), subs = {};
+    const add = (c, sc) => {
+      c = String(c||"").trim(); if (!c) return;
+      cats.add(c);
+      sc = String(sc||"").trim();
+      if (sc) (subs[c] = subs[c] || new Set()).add(sc);
+    };
+    (reqs||[]).forEach(r => {
+      const sh = r.reqSyncSourceId && byId.get(r.reqSyncSourceId);
+      if (sh && sh.kind !== "expenses") { add(r.category, r.subCategory); rowsPer.set(sh.id, rowsPer.get(sh.id) + 1); }
+    });
+    (expenses||[]).forEach(e => {
+      const sh = e.officeMasterSourceId && byId.get(e.officeMasterSourceId);
+      if (sh && sh.kind === "expenses") { add(e.category, e.subCategory); rowsPer.set(sh.id, rowsPer.get(sh.id) + 1); }
+    });
+    return { srcs, rowsPer, cats, subs };
+  }, [sheets, reqs, expenses]);
+
+  function keepOnlySheetCategories(){
+    const { srcs, rowsPer, cats, subs } = catKeep;
+    if (!srcs.length) { alert("No Payment Requisitions / Payment Register / Office Master sheet is set up under Sync from Google Sheets, so there is nothing to keep by. Nothing was changed."); return; }
+    const unsynced = srcs.filter(sh => !rowsPer.get(sh.id));
+    if (!cats.size) { alert("None of your synced rows carry a category yet - sync Payment to be done, Master and Office Master once first, then try again. Nothing was changed."); return; }
+    const curCats = L.categories || [];
+    const goCats = curCats.filter(c => !cats.has(c));
+    let goSubs = 0, keptSubs = 0;
+    const nextSubs = {};
+    curCats.filter(c => cats.has(c)).forEach(c => {
+      const keep = subs[c] || new Set();
+      const cur = (L.subCategories||{})[c] || [];
+      const kept = cur.filter(x => keep.has(x));
+      // sub-categories the sheets use that the list didn't have yet
+      keep.forEach(x => { if (!kept.includes(x)) kept.push(x); });
+      kept.sort();
+      goSubs += cur.filter(x => !keep.has(x)).length;
+      keptSubs += kept.length;
+      if (kept.length) nextSubs[c] = kept;
+    });
+    Object.keys(L.subCategories||{}).filter(c => !cats.has(c)).forEach(c => { goSubs += ((L.subCategories||{})[c]||[]).length; });
+    const addCats = [...cats].filter(c => !curCats.includes(c));
+    addCats.forEach(c => { const k = [...(subs[c]||[])].sort(); keptSubs += k.length; if (k.length) nextSubs[c] = k; });
+    const srcLine = srcs.map(sh => `• ${sh.name || sh.tab || "(unnamed)"} - ${rowsPer.get(sh.id)} row(s)`).join("\n");
+    const msg = `Keep only the categories used in these sync sheets:\n${srcLine}\n\n`
+      + `Removes ${goCats.length} categor${goCats.length===1?"y":"ies"} and ${goSubs} sub-categor${goSubs===1?"y":"ies"} from the dropdown lists.\n`
+      + `Keeps ${cats.size} categor${cats.size===1?"y":"ies"} and ${keptSubs} sub-categor${keptSubs===1?"y":"ies"}.\n\n`
+      + `Your entries are NOT changed - anything already saved keeps its category.\n`
+      + `From now on, Cash & Card, Rent & EMI and Import from Excel stop adding new categories to the lists (you can turn this off below).`
+      + (unsynced.length ? `\n\nWARNING: ${unsynced.map(sh => sh.name || sh.tab).join(", ")} has no synced rows in the app yet - sync it first or its categories will be removed.` : "")
+      + `\n\nGo ahead?`;
+    if (!confirm(msg)) return;
+    setLists({ ...L, categories:[...cats].sort(), subCategories:nextSubs, categoriesFromSheetsOnly:true });
+    showToast(`Kept ${cats.size} categories · removed ${goCats.length} categories and ${goSubs} sub-categories`);
+  }
 
   function usageCount(kind, name, parent){
     if (kind==="type" || kind==="ledgerType" || kind==="expenseType" || kind==="person") return 0;
@@ -21678,6 +21755,23 @@ function ListManager({ lists, setLists, reqs, showToast }){
 
       <div>
         <div style={{ fontWeight:700, fontSize:14, color:INK, marginBottom:8 }}>Categories &amp; sub-categories</div>
+        <button onClick={keepOnlySheetCategories}
+          style={{ width:"100%", padding:"10px 12px", marginBottom:8, borderRadius:12, border:`1px solid ${AMBER}`,
+            background:"#FFF7E8", color:INK, fontWeight:700, fontSize:13, cursor:"pointer", textAlign:"left" }}>
+          Keep only categories from Payment to be done, Master &amp; Office Master
+          <span style={{ display:"block", fontWeight:400, fontSize:12, color:MUTED, marginTop:2 }}>
+            Removes every other category and sub-category from the lists. Entries are not changed. Sync those sheets first.
+          </span>
+        </button>
+        {L.categoriesFromSheetsOnly && (
+          <div style={{ fontSize:12.5, color:MUTED, marginBottom:10, display:"flex", justifyContent:"space-between", alignItems:"center", gap:8 }}>
+            <span>New categories are added only by Payment to be done, Master &amp; Office Master syncs (and by you).</span>
+            <button onClick={() => { setLists({ ...L, categoriesFromSheetsOnly:false }); showToast("Other syncs and imports can add categories again"); }}
+              style={{ flexShrink:0, fontSize:12, fontWeight:700, color:AMBER, background:"none", border:"none", cursor:"pointer", padding:0 }}>
+              Turn off
+            </button>
+          </div>
+        )}
         {(L.categories||[]).length===0 && <div style={{ fontSize:13, color:MUTED, marginBottom:8 }}>No categories yet.</div>}
         {(L.categories||[]).map(cat => (
           <div key={cat} style={{ border:`1px solid ${SAND}`, borderRadius:12, padding:12, marginBottom:8 }}>
