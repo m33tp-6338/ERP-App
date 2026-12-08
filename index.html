@@ -1351,7 +1351,7 @@ function partyBalance(vendor, reqs, entries){
   const billed = rows.reduce((a,r)=>a+Number(r.amount||0), 0);
   const paid = rows.filter(isInRegister)
     .reduce((a,r)=>a+Number(r.paidAmount === "" || r.paidAmount == null ? r.amount : r.paidAmount || 0), 0);
-  const openReqs = rows.filter(r => !isInRegister(r)).reduce((a,r)=>a+Number(r.amount||0), 0);
+  const openReqs = rows.filter(r => !isInRegister(r)).reduce((a,r)=>a+reqAmt(r), 0);   // v6.76: net of TDS - the TDS part is owed to the government, not this party
   const overpaid = rows.reduce((a,r)=>a+excessPaid(r), 0);
 
   let weOwe = openReqs, theyOwe = overpaid;
@@ -16397,7 +16397,7 @@ const REQ_TEMPLATE = [
   // narrow header list (no "Amount Paid"/"TDS Amount") so this can never be
   // mismatched onto a column meaning something else. See settleTDS() below
   // for how this becomes paidAmount/tdsAmount on the requisition.
-  { key:"amountAfterTDS", headers:["Amount After TDS","Net Amount","Net Payable"], number:true },
+  { key:"amountAfterTDS", headers:["Amount After TDS","Net Amount","Net Payable","Amount After TDS Deduction","Amt After TDS","After TDS","Net Amt","Amount Net of TDS","Net of TDS"], number:true },
 ];
 
 const MACHINE_TEMPLATE = [
@@ -16466,7 +16466,7 @@ const REGISTER_TEMPLATE = [
   { key:"paymentMode",   headers:["Payment Mode","Mode"] },
   // v6.55: see the identical field on REQ_TEMPLATE above — Payment Register
   // imports are just as likely to carry an Amount After TDS column.
-  { key:"amountAfterTDS", headers:["Amount After TDS","Net Amount","Net Payable"], number:true },
+  { key:"amountAfterTDS", headers:["Amount After TDS","Net Amount","Net Payable","Amount After TDS Deduction","Amt After TDS","After TDS","Net Amt","Amount Net of TDS","Net of TDS"], number:true },
 ];
 
 const UTILITY_TEMPLATE = [
