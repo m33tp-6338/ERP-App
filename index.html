@@ -80,7 +80,9 @@ const GOOGLE_DRIVE_APP_ID = "60621934527";
 
 /* Newest first. Add a block each time something changes. */
 const CHANGELOG = [
-  { v:"6.76", date:"2026-12-08", title:"Keep only the categories from Payment to be done, Master and Office Master", items:[
+  { v:"6.76", date:"2026-12-08", title:"Fixed Rs 0 on pending requisitions; keep only the categories from Payment to be done, Master and Office Master", items:[
+    "Fixed (bug from v6.74): pending requisitions showed Rs 0 when the sheet's Amount After TDS cell showed 0 - usually a formula with nothing to work out yet. That 0 was taken as the net figure, so the whole Amount was recorded as TDS. A 0 there now means \"not filled in\": the row counts its full Amount until a real net figure appears. Rows already saved this way are repaired automatically when the app opens - nothing to do on your side.",
+    "Also: a row with Amount blank but Amount After TDS filled now shows that figure instead of Rs 0.",
     "New in Settings → Categories & sub-categories: \"Keep only categories from Payment to be done, Master & Office Master\". It reads the categories and sub-categories actually used by the rows those sync sheets brought in, shows what will be removed and kept, and on OK removes every other category and sub-category from the dropdown lists.",
     "Your entries are not changed - a saved payment, expense or cash entry keeps its category even if that category leaves the list (same as the bin button always worked).",
     "So removed ones don't creep back: after the clean-up, Cash & Card and Rent & EMI syncs and Import from Excel no longer add new categories to the lists. Payment to be done, Master and Office Master syncs still do (Office Master now adds its sub-categories too), and so does + Add new. A \"Turn off\" link under the button switches this back.",
@@ -3337,7 +3339,25 @@ function ERPApp(){
 
   useEffect(() => {
     const localVendors = loadKey("erp:vendors", []);
-    const localReqs = loadKey("erp:requisitions", []);
+    let localReqs = loadKey("erp:requisitions", []);
+    // v6.76: one-off repair of rows saved by v6.74/v6.75 from an Amount After
+    // TDS cell that showed 0 - they were stored as "paid 0, TDS = the whole
+    // Amount" and showed Rs 0. Only that exact, impossible combination is
+    // cleared (back to no TDS recorded); every other row is left untouched,
+    // and the next sync fills in the real net figure once the sheet has one.
+    {
+      let fixedTds = 0;
+      const repaired = (localReqs||[]).map(r => {
+        const a = Number(r.amount||0), t = Number(r.tdsAmount||0);
+        const pa = r.paidAmount;
+        if (a > 0 && t >= a && pa !== "" && pa !== null && pa !== undefined && Number(pa) === 0) {
+          fixedTds++;
+          return { ...r, paidAmount:"", tdsAmount:"" };
+        }
+        return r;
+      });
+      if (fixedTds) { localReqs = repaired; saveKey("erp:requisitions", repaired); }
+    }
     const localRecurring = loadKey("erp:recurring", []);
     const localSettings = loadKey("erp:settings", { gstApiKey:"" });
     setVendorsState(localVendors);
@@ -4980,7 +5000,7 @@ function ERPApp(){
       // refresh on existing requisitions further down).
       const sheetNetRaw = out.amountAfterTDS;
       const sheetHasNet = sheetNetRaw !== "" && sheetNetRaw !== null && sheetNetRaw !== undefined
-        && !isNaN(Number(sheetNetRaw)) && Number(sheetNetRaw) >= 0;
+        && !isNaN(Number(sheetNetRaw)) && Number(sheetNetRaw) > 0;   // v6.76: 0 = not filled in (see settleTDS)
       settleTDS(out);
       if (!out.site) out.site = c.source;
       // v6.67: tag every incoming row with the sheet source it actually came
@@ -9065,7 +9085,10 @@ function reqAmt(r){
   if (!r) return 0;
   if (r.paymentStatus === "Paid") return Number(r.paidAmount || r.amount || 0);
   const a = Number(r.amount||0), t = Number(r.tdsAmount||0);
-  return (t > 0 && t <= a) ? a - t : a;
+  // v6.76: a TDS equal to the whole Amount is never real (it came from an
+  // Amount After TDS cell showing 0) - show the Amount, not Rs 0.
+  if (!a && Number(r.paidAmount||0) > 0) return Number(r.paidAmount);   // only Amount After TDS was filled in
+  return (t > 0 && t < a) ? a - t : a;
 }
 function excessPaid(r){
   const billed = Number(r.amount||0);
@@ -18250,7 +18273,11 @@ function settleTDS(out){
   delete out.amountAfterTDS;
   if (net === "" || net === null || net === undefined) return out;
   const n = Number(net);
-  if (isNaN(n) || n < 0) return out;
+  // v6.76: 0 means "not worked out yet" (an Amount After TDS formula on a row
+  // still pending shows 0), never a 100% TDS deduction. Before this, a 0 was
+  // stored as the net figure and the whole Amount as TDS, so the row showed
+  // Rs 0 everywhere v6.74 counts the net amount.
+  if (isNaN(n) || n <= 0) return out;
   const gross = Number(out.amount||0);
   out.paidAmount = n;
   if (n <= gross) out.tdsAmount = gross - n;
