@@ -52,7 +52,7 @@
 <script type="text/babel" data-presets="react">
 const { useState, useEffect, useCallback, useMemo } = React;
 
-const APP_VERSION = "6.76";
+const APP_VERSION = "6.77";
 
 /* ---------- Google Drive backup ----------
    Paste your own OAuth Client ID below (from Google Cloud Console — see README.md,
@@ -80,6 +80,13 @@ const GOOGLE_DRIVE_APP_ID = "60621934527";
 
 /* Newest first. Add a block each time something changes. */
 const CHANGELOG = [
+  { v:"6.77", date:"2026-12-11", title:"Ledgers get their bank account and IFSC from synced payments; long account numbers no longer come in as 1.23457E+14", items:[
+    "Fixed: a bank account number typed in Excel as a plain number (12 digits or more - most Indian accounts) was read as Excel's rounded display, e.g. 1.23457E+14 instead of 123456789012345. Every sync and Import from Excel now reads the full digits. Amounts are not affected. Note: Excel itself keeps only 15 digits for a number, so an 18-digit account must be typed as text in the sheet (start it with an apostrophe ').",
+    "Fixed: a ledger that already existed with no account number or IFSC was never filled in from its synced payments. Each Payment to be done / Master sync now fills those BLANKS from the person's most recent payment that has them - nothing already on file is ever changed, an account number belonging to another ledger is never copied, and two ledgers sharing one name are skipped rather than guessed. The review screen lists every ledger it will fill before you import.",
+    "Fixed: a ledger created by a sync took its bank details from the first row with that name only - if that row had none (e.g. a cash payment), later rows' details were ignored. It now uses the most recent row that has them.",
+    "Any account number already saved as 1.23457E+14 (on a ledger or a payment) is treated as blank and replaced by the full number on the next sync.",
+    "More column headings recognised: Bank A/C No, Bank Account (No/Number), Acc No, Acct No, A/C Number, AC Number; IFSC No, IFS Code, Bank IFSC.",
+  ]},
   { v:"6.76", date:"2026-12-08", title:"Renaming a ledger now renames its payments too; fixed Rs 0 on pending requisitions; keep only the sheet categories", items:[
     "Renaming a ledger (Ledgers or Employees → Edit → Name, e.g. to the name on the Government ID) now carries the new name onto every payment and requisition under it - Payment Register, Requests and every report show the new name. A confirmation first lists exactly what will change; Cancel changes nothing.",
     "The old spelling is remembered, so the Excel sheet still matches whether a row carries the old or the new name.",
@@ -2164,6 +2171,33 @@ const GOOGLE_SHORTCUT_MIME = "application/vnd.google-apps.shortcut";
 function resourceKeyHeader(fileId, resourceKey){
   return resourceKey ? { "X-Goog-Drive-Resource-Keys": `${fileId}/${resourceKey}` } : undefined;
 }
+// v6.77: Excel shows a long whole number in a General-format cell as e.g.
+// 1.23457E+14, and SheetJS hands that same rounded text to the app - so a
+// bank account number typed as a plain number (most are 11-18 digits) came
+// in as "1.23457E+14" instead of 123456789012345, and ledgers ended up with
+// a wrong or useless account number. Any whole number of 12+ digits that
+// would show in E-notation now reads as its full digits instead. Amounts are
+// never that large, so no money figure is affected. (Excel itself keeps only
+// 15 significant digits for numbers: an 18-digit account typed as a number
+// is already rounded inside the file - such accounts must be typed as text,
+// e.g. with a leading apostrophe.)
+// v6.77: an account number saved before fixLongNumberText existed may read
+// "1.23457E+14" - unusable, so it counts as blank and gets replaced by the
+// full number on the next sync.
+function isGarbledAccNo(x){ return /^\s*\d(\.\d+)?e\+\d+\s*$/i.test(String(x||"")); }
+function fixLongNumberText(wb){
+  (wb && wb.SheetNames || []).forEach(n => {
+    const ws = wb.Sheets[n];
+    if (!ws) return;
+    Object.keys(ws).forEach(a => {
+      if (a[0] === "!") return;
+      const c = ws[a];
+      if (c && c.t === "n" && Number.isInteger(c.v) && Math.abs(c.v) >= 1e11
+          && typeof c.w === "string" && /e\+/i.test(c.w)) c.w = c.v.toFixed(0);
+    });
+  });
+  return wb;
+}
 async function driveReadFileById(fileId, token, tabHint, resourceKey, raw, syncKind){
   if (!fileId) throw new Error("No file has been chosen for this source yet — edit it and tap Choose file.");
   // supportsAllDrives=true matters specifically when the picked file lives
@@ -2216,7 +2250,7 @@ async function driveReadFileById(fileId, token, tabHint, resourceKey, raw, syncK
   const buf = await fileRes.arrayBuffer();
   let wb;
   try {
-    wb = XLSX.read(buf, syncKind === "cash" ? { type: "array", cellDates: false, dateNF: "yyyy-mm-dd" } : { type: "array", cellDates: false });
+    wb = fixLongNumberText(XLSX.read(buf, syncKind === "cash" ? { type: "array", cellDates: false, dateNF: "yyyy-mm-dd" } : { type: "array", cellDates: false }));
   } catch (e) {
     throw new Error(isGoogleSheet
       ? `"${meta.name}" could not be read back after Google converted it to Excel format — this is usually temporary, try Sync now again.`
@@ -4343,7 +4377,8 @@ function ERPApp(){
     // attention — no interruption for "nothing new".
     function queueResult(entry){
       const hasSomethingToReview = entry.toAdd.length > 0 || (entry.toUpdate && entry.toUpdate.length > 0) || (entry.toRemove && entry.toRemove.length > 0)
-        || (entry.newMasterEntries && entry.newMasterEntries.length > 0) || (entry.masterAccountFlags && entry.masterAccountFlags.length > 0);
+        || (entry.newMasterEntries && entry.newMasterEntries.length > 0) || (entry.masterAccountFlags && entry.masterAccountFlags.length > 0)
+        || (entry.ledgerBankFills && entry.ledgerBankFills.length > 0);
       if (silent && !hasSomethingToReview) return;
       setSheetPreviewQueue(q => [...q.filter(p => p.kind !== kind), entry]);
     }
@@ -4956,6 +4991,9 @@ function ERPApp(){
     // "no longer in this sheet" feature - Import from Excel does not get
     // this (flagged to the user, not silently different).
     const newMasterEntries = [];
+    // v6.77: bank details for ledgers that have none on file yet - see below.
+    const bankFillById = new Map();
+    const newMasterByKey = new Map();
     const seenMasterNames = new Set();
     const masterAccountFlags = [];
     const flaggedMasterIds = new Set();
@@ -5017,6 +5055,8 @@ function ERPApp(){
           // in this sheet" check below without every old row needing a touch
           // by hand - same approach as Expenses' v6.63 backfill.
           if (existing.reqSyncSourceId !== out.reqSyncSourceId) fieldPatch.reqSyncSourceId = out.reqSyncSourceId;
+          // v6.77: a payment saved with a garbled "1.23457E+14" account gets the full number
+          if (isGarbledAccNo(existing.accNo) && out.accNo && !isGarbledAccNo(out.accNo)) fieldPatch.accNo = out.accNo;
           if (canPromoteToPaid) {
             fieldPatch.paymentStatus = "Paid";
             fieldPatch.paymentDate = out.paymentDate || existing.paymentDate || out.date;
@@ -5099,7 +5139,8 @@ function ERPApp(){
         if (!existingMaster) {
           if (!seenMasterNames.has(nameKey)) {
             seenMasterNames.add(nameKey);
-            newMasterEntries.push({ name: out.name, ledgerType: masterTarget, site: out.site,
+            newMasterByKey.set(nameKey, newMasterEntries.length);
+            newMasterEntries.push({ name: out.name, ledgerType: masterTarget, site: out.site, _bankDate: String(out.date||""),
               accNo: out.accNo||"", ifsc: out.ifsc||"", category: out.category||"",
               // v6.66 Part B: seed Items/Services from whatever Sub-Category
               // triggered the auto-create, so a brand-new Vendor/Owner/EXIM
@@ -5115,6 +5156,50 @@ function ERPApp(){
             masterAccountFlags.push({ vendorId: existingMaster.id, vendorName: existingMaster.name,
               ledgerType: existingMaster.ledgerType || "Vendor", existingAccNo: existingMaster.accNo || "",
               incomingAccNo: out.accNo || "", ...flag });
+          }
+        }
+      }
+
+      // v6.77: "some ledgers have no bank account / IFSC". Two gaps, both
+      // closed here: (1) a ledger that already existed with a blank account
+      // or IFSC was never filled from the synced payments that carry them
+      // (v6.67's comment assumed a fill that no code ever did); (2) a ledger
+      // auto-created by a sync took its bank details from the FIRST row with
+      // that name only, so a first row without them (e.g. a cash payment)
+      // left it blank even when later rows had them. Only BLANKS are filled,
+      // from that payee's most recent row that has them; a number already on
+      // file is never changed (a different one is still only flagged), and a
+      // number that already belongs to another ledger is never copied.
+      {
+        const incAcc = String(out.accNo||"").trim(), incIfsc = String(out.ifsc||"").trim().toUpperCase();
+        const nm = String(resolveAliasName(out.name, nameAliases)||"").trim().toLowerCase();
+        if ((incAcc || incIfsc) && nm) {
+          const rowDate = String(out.date||"");
+          const accKey = x => String(x||"").replace(/[^0-9a-z]/gi, "").toLowerCase();
+          const takenElsewhere = (ownId) => incAcc && (vendors||[]).some(v => v.id !== ownId && accKey(v.accNo) && accKey(v.accNo) === accKey(incAcc));
+          const ni = newMasterByKey.get(nm);
+          if (ni !== undefined) {
+            const e = newMasterEntries[ni];
+            const newer = !e.accNo || rowDate >= (e._bankDate || "");
+            if (incAcc && newer && !takenElsewhere(null)) {
+              // blank so far, or this row is more recent: take its account (and IFSC)
+              e.accNo = incAcc; if (incIfsc) e.ifsc = incIfsc; e._bankDate = rowDate;
+            } else if (incIfsc && !e.ifsc && (!incAcc || accKey(incAcc) === accKey(e.accNo))) {
+              e.ifsc = incIfsc;
+            }
+          } else {
+            const matches = (vendors||[]).filter(v => String(resolveAliasName(v.name, nameAliases)||"").trim().toLowerCase() === nm);
+            const v = matches.length === 1 ? matches[0] : null;
+            if (v) {
+              const haveAcc = isGarbledAccNo(v.accNo) ? "" : String(v.accNo||"").trim(), haveIfsc = String(v.ifsc||"").trim();
+              const fill = {};
+              if (!haveAcc && incAcc && !takenElsewhere(v.id)) { fill.accNo = incAcc; if (!haveIfsc && incIfsc) fill.ifsc = incIfsc; }
+              else if (haveAcc && !haveIfsc && incIfsc && (!incAcc || accKey(incAcc) === accKey(haveAcc))) fill.ifsc = incIfsc;
+              if (Object.keys(fill).length) {
+                const prev = bankFillById.get(v.id);
+                if (!prev || rowDate >= prev._date) bankFillById.set(v.id, { ...(prev||{}), ...fill, _date: rowDate, name: v.name });
+              }
+            }
           }
         }
       }
@@ -5205,7 +5290,8 @@ function ERPApp(){
         .map(r => ({ existing:r })),
     ];
 
-    queueResult({ kind, toAdd, toUpdate, toRemove, duplicates, errors, failures, missing, map, headers, list, fileReport, skippedFiles, seenFiles, notes, newMasterEntries, masterAccountFlags });
+    const ledgerBankFills = [...bankFillById.entries()].map(([vendorId, f]) => ({ vendorId, name: f.name, accNo: f.accNo, ifsc: f.ifsc }));
+    queueResult({ kind, toAdd, toUpdate, toRemove, duplicates, errors, failures, missing, map, headers, list, fileReport, skippedFiles, seenFiles, notes, newMasterEntries, masterAccountFlags, ledgerBankFills });
   }, [lists, expenses, reqs, recurring, cards, cashTxns, machines, diesel, dieselLog, dieselLogPurchases, dieselLogMachines, vendors, nameAliases]);
 
   const syncSheets = useCallback(async (list, opts) => {
@@ -5725,8 +5811,23 @@ function ERPApp(){
       sites: m.site ? [m.site] : [], accNo: m.accNo || "", ifsc: m.ifsc || "",
       category: m.category || "", itemsOrServices: m.itemsOrServices || "",
     }));
-    const baseVendorsAfterPromotion = promoted ? promoted.vendors : vendors;
-    if (promoted || newMasterVendors.length) setVendors([...baseVendorsAfterPromotion, ...newMasterVendors]);
+    let baseVendorsAfterPromotion = promoted ? promoted.vendors : vendors;
+    // v6.77: fill blank bank details on existing ledgers (see buildPreview)
+    const bankFills = preview.ledgerBankFills || [];
+    let bankFilled = 0;
+    if (bankFills.length) {
+      const byId = new Map(bankFills.map(f => [f.vendorId, f]));
+      baseVendorsAfterPromotion = baseVendorsAfterPromotion.map(v => {
+        const f = byId.get(v.id);
+        if (!f) return v;
+        const nv = { ...v };
+        if (f.accNo && (!String(v.accNo||"").trim() || isGarbledAccNo(v.accNo))) nv.accNo = f.accNo;
+        if (f.ifsc && !String(v.ifsc||"").trim()) nv.ifsc = f.ifsc;
+        if (nv.accNo !== v.accNo || nv.ifsc !== v.ifsc) bankFilled++;
+        return nv;
+      });
+    }
+    if (promoted || newMasterVendors.length || bankFilled) setVendors([...baseVendorsAfterPromotion, ...newMasterVendors]);
 
     const L = lists || DEFAULT_LISTS;
     const nl = { ...L, sites:[...(L.sites||[])], categories:[...(L.categories||[])], subCategories:{...(L.subCategories||{})},
@@ -5748,6 +5849,7 @@ function ERPApp(){
       + (updatedCount ? ` · ${updatedCount} existing requisition(s) updated` : "")
       + (recurringUpdates.length ? ` · ${recurringUpdates.length} Rent & EMI item(s) updated` : "")
       + (newMasterVendors.length ? ` · ${newMasterVendors.length} master entry(ies) created` : "")
+      + (bankFilled ? ` · bank details filled for ${bankFilled} ledger(s)` : "")
       + (keptToRemove.length ? ` · ${keptToRemove.length} removed` : ""));
     setSheetPreviewQueue(q => q.slice(1));
   }, [sheetPreviewQueue, sheetSkip, expenses, setExpenses, lists, setLists, sheets, setSheets, showToast, reqs, setReqs, vendors, setVendors, recurring, setRecurring,
@@ -14294,6 +14396,20 @@ function SheetSyncTab({ sheets, setSheets, reqs, setReqs, vendors, setVendors, l
           </div>
         )}
 
+        {(preview.ledgerBankFills||[]).length > 0 && (
+          <div style={{ background:"#E8F7F1", border:`1px solid ${GREEN}`, borderRadius:14, padding:13,
+            marginBottom:12, fontSize:13, color:INK, lineHeight:1.6 }}>
+            <strong>Bank details to fill in ({preview.ledgerBankFills.length} ledger(s))</strong> - these ledgers have no
+            account number or IFSC yet; taken from their latest synced payment. Nothing already on file is changed.
+            {preview.ledgerBankFills.slice(0, 50).map((f, i) => (
+              <div key={i} style={{ fontSize:12.5, color:MUTED, paddingTop:3 }}>
+                {f.name}{f.accNo ? ` · A/c ${f.accNo}` : ""}{f.ifsc ? ` · IFSC ${f.ifsc}` : ""}
+              </div>
+            ))}
+            {preview.ledgerBankFills.length > 50 && <div style={{ fontSize:12.5, color:MUTED }}>…and {preview.ledgerBankFills.length - 50} more</div>}
+          </div>
+        )}
+
         {preview.kind === "requisitions" && skip.size > 0 && (
           <div style={{ background:"#EEF0FE", border:`1px solid ${AMBER}`, borderRadius:14, padding:13,
             marginBottom:12, fontSize:13, color:INK, lineHeight:1.6 }}>
@@ -14312,11 +14428,13 @@ function SheetSyncTab({ sheets, setSheets, reqs, setReqs, vendors, setVendors, l
           // v6.63: toRemove is opt-in (ticked = selected), the opposite of
           // toAdd/toUpdate above (ticked = excluded) — see its own section.
           const keptRem = (preview.toRemove||[]).filter((_,n)=>skip.has("r"+n)).length;
-          const nothing = keptAdd === 0 && keptUpd === 0 && keptRem === 0;
+          const bankN = (preview.ledgerBankFills||[]).length;   // v6.77
+          const nothing = keptAdd === 0 && keptUpd === 0 && keptRem === 0 && bankN === 0;
           const parts = [];
           if (keptAdd) parts.push(`${keptAdd} new ${meta.itemLabel}(s)`);
           if (keptUpd) parts.push(meta.updateSummary ? meta.updateSummary(keptUpd) : `${keptUpd} updated`);
           if (keptRem) parts.push(`${keptRem} removed`);
+          if (bankN) parts.push(`bank details for ${bankN} ledger(s)`);
           return (
             <BigButton icon="check"
               label={nothing ? (selectable ? "Nothing ticked" : "Nothing new to import") : `Import — ${parts.join(" · ")}`}
@@ -16471,8 +16589,8 @@ const VENDOR_TEMPLATE = [
   { key:"pan",       headers:["PAN","PAN No.","PAN No"], upper:true },
   { key:"category",  headers:["Category","Type"] },
   { key:"bankName",  headers:["Bank Name","Bank"] },
-  { key:"accNo",     headers:["A/c No.","Account No.","Account No","Account Number","AC No"] },
-  { key:"ifsc",      headers:["IFSC Code","IFSC"], upper:true },
+  { key:"accNo",     headers:["A/c No.","Account No.","Account No","Account Number","AC No","Bank A/C No","Bank Account","Bank Account No","Bank Account Number","Acc No","Acct No","A/C Number","AC Number","Account No (Bank)"] },
+  { key:"ifsc",      headers:["IFSC Code","IFSC","IFSC No","IFS Code","Bank IFSC","IFSC Code No"], upper:true },
 ];
 
 const REQ_TEMPLATE = [
@@ -16488,8 +16606,8 @@ const REQ_TEMPLATE = [
   { key:"amount",        headers:["Amount","Amt"], number:true, required:true },
   { key:"description",   headers:["Description","Narration","Remarks"] },
   { key:"paymentStatus", headers:["Payment Status","Status"] },
-  { key:"accNo",         headers:["A/c No.","Account No.","Account No","Account Number"] },
-  { key:"ifsc",          headers:["IFSC Code","IFSC"], upper:true },
+  { key:"accNo",         headers:["A/c No.","Account No.","Account No","Account Number","Bank A/C No","Bank Account","Bank Account No","Bank Account Number","Acc No","Acct No","A/C Number","AC Number","Account No (Bank)"] },
+  { key:"ifsc",          headers:["IFSC Code","IFSC","IFSC No","IFS Code","Bank IFSC","IFSC Code No"], upper:true },
   { key:"paymentDate",   headers:["Payment Date","Paid On","Paid Date","Date Paid"], date:true },
   { key:"paymentMode",   headers:["Payment Mode","Mode"] },
   // v6.55: a "payment to be done" sheet can carry its own Amount After TDS
@@ -16678,8 +16796,8 @@ const EMPLOYEE_TEMPLATE = [
   { key:"uan",         headers:["UAN","UAN No","PF UAN","PF No"] },
   { key:"esic",        headers:["ESIC","ESIC No","ESI No"] },
   { key:"bankName",    headers:["Bank Name","Bank"] },
-  { key:"accNo",       headers:["A/c No.","Account No.","Account No","Account Number","Bank A/C"] },
-  { key:"ifsc",        headers:["IFSC Code","IFSC"], upper:true },
+  { key:"accNo",       headers:["A/c No.","Account No.","Account No","Account Number","Bank A/C","Bank A/C No","Bank Account","Bank Account No","Bank Account Number","Acc No","Acct No","A/C Number","AC Number","Account No (Bank)"] },
+  { key:"ifsc",        headers:["IFSC Code","IFSC","IFSC No","IFS Code","Bank IFSC","IFSC Code No"], upper:true },
   { key:"payType",     headers:["Pay Type","PayType","Salary Type","Payment Type"] },
 ];
 
@@ -16706,8 +16824,8 @@ const RECURRING_TEMPLATE = [
   { key:"site",              headers:["Site","Location"] },
   { key:"category",          headers:["Category"] },
   { key:"subCategory",       headers:["Sub-Category","Sub Category","SubCategory"] },
-  { key:"accNo",             headers:["A/c No.","Account No.","Account No","Account Number"] },
-  { key:"ifsc",              headers:["IFSC Code","IFSC"], upper:true },
+  { key:"accNo",             headers:["A/c No.","Account No.","Account No","Account Number","Bank A/C No","Bank Account","Bank Account No","Bank Account Number","Acc No","Acct No","A/C Number","AC Number","Account No (Bank)"] },
+  { key:"ifsc",              headers:["IFSC Code","IFSC","IFSC No","IFS Code","Bank IFSC","IFSC Code No"], upper:true },
   { key:"totalInstallments", headers:["Total Installments","Total EMI","No of Installments"], number:true },
   { key:"installmentsPaid",  headers:["Installments Paid","EMI Paid","Paid Installments"], number:true },
 ];
@@ -16833,7 +16951,7 @@ function ImportTab({ focusKind, clearFocus, presetCardId, vendors, setVendors, r
     const reader = new FileReader();
     reader.onload = (ev) => {
       try {
-        const wb = XLSX.read(ev.target.result, { type:"array", cellDates:false });
+        const wb = fixLongNumberText(XLSX.read(ev.target.result, { type:"array", cellDates:false }));
         if (!wb.SheetNames.length) { showToast("That file has no sheets", "error"); return; }
         openSheet(wb, wb.SheetNames[0], kind, file.name, 1);
       } catch(err){
@@ -18729,8 +18847,8 @@ function requisitionMasterTarget(category, subCategory){
 // ordinary account-change candidate, for the user to decide on.
 function accountNumberFlag(existingAccNo, incomingAccNo, existingId, allVendors){
   const inc = String(incomingAccNo||"").trim();
-  const have = String(existingAccNo||"").trim();
-  if (!inc || inc === have) return null;
+  const have = isGarbledAccNo(existingAccNo) ? "" : String(existingAccNo||"").trim();
+  if (!inc || inc === have || isGarbledAccNo(inc)) return null;
   const collision = (allVendors||[]).find(v => v.id !== existingId && String(v.accNo||"").trim() && String(v.accNo||"").trim() === inc);
   if (collision) return { kind:"collision", withName: collision.name, withId: collision.id };
   // v6.67: a blank Master record with no account on file yet isn't a
@@ -19470,7 +19588,7 @@ function PaymentRegisterTab({ reqs, setReqs, vendors, expenses, setExpenses, cas
     const reader = new FileReader();
     reader.onload = (ev) => {
       try {
-        const wb = XLSX.read(ev.target.result, { type:"array" });
+        const wb = fixLongNumberText(XLSX.read(ev.target.result, { type:"array" }));
         const ws = wb.Sheets[wb.SheetNames[0]];
         const rows = XLSX.utils.sheet_to_json(ws, { defval:"" });
         matchImportedRows(rows, file.name);
