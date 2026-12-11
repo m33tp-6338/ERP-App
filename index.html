@@ -80,7 +80,8 @@ const GOOGLE_DRIVE_APP_ID = "60621934527";
 
 /* Newest first. Add a block each time something changes. */
 const CHANGELOG = [
-  { v:"6.77", date:"2026-12-11", title:"Ledgers get their bank account and IFSC from synced payments; long account numbers no longer come in as 1.23457E+14", items:[
+  { v:"6.77", date:"2026-12-11", title:"Utility bills understand TDS; ledgers get their bank account and IFSC from synced payments; long account numbers no longer come in as 1.23457E+14", items:[
+    "Utilities: a bill can now record TDS deducted. Bill - Amount paid - TDS is what is still to pay, so a bill paid net of TDS (e.g. Rs 1,26,000 bill, Rs 1,23,600 paid, Rs 2,400 TDS) no longer shows Rs 2,400 owed. When a bill shows a shortfall, one tap - \"This Rs X is TDS deducted\" - records it. Bills made from a payment carry its TDS across, bills already made from a TDS payment are corrected automatically when the app opens, and the Utilities export and import have a TDS column.",
     "Fixed: a bank account number typed in Excel as a plain number (12 digits or more - most Indian accounts) was read as Excel's rounded display, e.g. 1.23457E+14 instead of 123456789012345. Every sync and Import from Excel now reads the full digits. Amounts are not affected. Note: Excel itself keeps only 15 digits for a number, so an 18-digit account must be typed as text in the sheet (start it with an apostrophe ').",
     "Fixed: a ledger that already existed with no account number or IFSC was never filled in from its synced payments. Each Payment to be done / Master sync now fills those BLANKS from the person's most recent payment that has them - nothing already on file is ever changed, an account number belonging to another ledger is never copied, and two ledgers sharing one name are skipped rather than guessed. The review screen lists every ledger it will fill before you import.",
     "Fixed: a ledger created by a sync took its bank details from the first row with that name only - if that row had none (e.g. a cash payment), later rows' details were ignored. It now uses the most recent row that has them.",
@@ -1397,13 +1398,15 @@ function machineEfficiency(machineId, entries, meterType){
 
 // ---- utilities ----
 const emptyUtility = { id:"", month:"", site:"", utilityType:"Electricity", provider:"", consumerNo:"",
-  billNo:"", periodFrom:"", periodTo:"", dueDate:"", billAmount:"", paidAmount:"", paymentDate:"",
+  billNo:"", periodFrom:"", periodTo:"", dueDate:"", billAmount:"", paidAmount:"", tdsAmount:"", paymentDate:"",
   paymentMode:"", cardId:"", cardCharge:"", meterPrev:"", meterCurr:"", hasBill:false, notes:"",
   fromReqId:"", createdAt:0 };
 const UTILITY_MODES = ["UPI","NEFT / IMPS","Debit Card","Credit Card","Cash","Auto-debit","Cheque"];
 
+// v6.77: TDS deducted on a utility payment is settled with the government,
+// not owed to the provider - it no longer shows as "still to pay".
 function utilityOutstanding(u){
-  return Math.max(0, Number(u.billAmount||0) - Number(u.paidAmount||0));
+  return Math.max(0, Number(u.billAmount||0) - Number(u.paidAmount||0) - Number(u.tdsAmount||0));
 }
 function utilityDebited(u){
   return Number(u.paidAmount||0) + Number(u.cardCharge||0);
@@ -1509,8 +1512,11 @@ function utilityModeForReqMode(mode){
 function utilityFromReq(r, lists){
   const utilTypes = (lists && lists.utilityTypes) ? lists.utilityTypes : DEFAULT_LISTS.utilityTypes;
   const billAmount = Number(r.amount || 0);
-  const actuallyPaid = (r.paidAmount === "" || r.paidAmount == null) ? billAmount : Number(r.paidAmount || 0);
-  const cardCharge = Math.max(0, actuallyPaid - billAmount);
+  // v6.77: a payment with TDS deducted pays the provider Amount - TDS
+  const tds = (Number(r.tdsAmount||0) > 0 && Number(r.tdsAmount) < billAmount) ? Number(r.tdsAmount) : 0;
+  const net = billAmount - tds;
+  const actuallyPaid = (r.paidAmount === "" || r.paidAmount == null || Number(r.paidAmount) === 0) ? net : Number(r.paidAmount || 0);
+  const cardCharge = Math.max(0, actuallyPaid - net);
   return {
     ...emptyUtility,
     id: uid(),
@@ -1519,7 +1525,8 @@ function utilityFromReq(r, lists){
     utilityType: utilityTypeForSubCategory(r.subCategory, utilTypes),
     provider: r.name || "",
     billAmount,
-    paidAmount: billAmount,
+    paidAmount: net,
+    tdsAmount: tds || "",
     cardCharge,
     paymentDate: r.paymentDate || "",
     paymentMode: utilityModeForReqMode(r.paymentMode),
@@ -3484,7 +3491,28 @@ function ERPApp(){
     setCashCountsState(loadKey("erp:cashCounts", []));
     setMachinesState(loadKey("erp:machines", []));
     setDieselState(loadKey("erp:diesel", []));
-    setUtilitiesState(loadKey("erp:utilities", []));
+    {
+      // v6.77: utility bills made from a payment that had TDS deducted carry
+      // that TDS across (bills made earlier said "still to pay" for it, or
+      // counted the TDS as paid to the provider). Only bills linked to a
+      // payment (fromReqId) with TDS on it, and no TDS of their own yet.
+      let utils = loadKey("erp:utilities", []);
+      const reqById = new Map((localReqs||[]).map(r => [r.id, r]));
+      let fixedU = 0;
+      utils = (utils||[]).map(u => {
+        if (!u.fromReqId || Number(u.tdsAmount||0) > 0) return u;
+        const r = reqById.get(u.fromReqId);
+        const a = Number(r && r.amount || 0), t = Number(r && r.tdsAmount || 0);
+        if (!r || !(t > 0 && t < a)) return u;
+        const bill = Number(u.billAmount||0), paid = Number(u.paidAmount||0);
+        if (Math.abs(bill - a) > 0.5) return u;               // bill edited by hand - leave it
+        fixedU++;
+        if (Math.abs(paid - a) <= 0.5) return { ...u, paidAmount: a - t, tdsAmount: t };   // TDS had been counted as paid
+        return { ...u, tdsAmount: t };
+      });
+      if (fixedU) saveKey("erp:utilities", utils);
+      setUtilitiesState(utils);
+    }
     setAttendanceState(loadKey("erp:attendance", []));
     setLedgerEntriesState(loadKey("erp:ledgerEntries", []));
     setDieselLogState(loadKey("erp:dieselLog", []));
@@ -10089,7 +10117,7 @@ function UtilitiesTab({ utilities, setUtilities, cards, lists, setLists, showToa
         Month:u.month||"", "Site / Office":u.site||"", Utility:u.utilityType||"",
         Provider:u.provider||"", "Consumer No":u.consumerNo||"", "Bill No":u.billNo||"",
         "Period From":fmtDate(u.periodFrom), "Period To":fmtDate(u.periodTo), "Due Date":fmtDate(u.dueDate),
-        "Bill Amount":Number(u.billAmount)||0, "Amount Paid":Number(u.paidAmount)||0,
+        "Bill Amount":Number(u.billAmount)||0, "Amount Paid":Number(u.paidAmount)||0, "TDS":Number(u.tdsAmount)||0,
         "Outstanding":utilityOutstanding(u),
         "Payment Date":fmtDate(u.paymentDate), "Payment Mode":u.paymentMode||"",
         "Card":cardOf(u.cardId), "Card Charge":Number(u.cardCharge)||0,
@@ -10321,7 +10349,8 @@ function UtilityForm({ u, cards, lists, setLists, places, utilTypes, onCancel, o
   const bill = Number(v.billAmount||0);
   const paidAmt = Number(v.paidAmount||0);
   const charge = Number(v.cardCharge||0);
-  const out = Math.max(0, bill - paidAmt);
+  const tdsAmt = Number(v.tdsAmount||0);   // v6.77
+  const out = Math.max(0, bill - paidAmt - tdsAmt);
   const debited = paidAmt + charge;
   const units = utilityUnits(v);
   const perUnit = units > 0 && bill > 0 ? bill / units : 0;
@@ -10437,13 +10466,31 @@ function UtilityForm({ u, cards, lists, setLists, places, utilTypes, onCancel, o
           </Field>
         </div>
 
-        {bill > 0 && paidAmt > 0 && paidAmt !== bill && (
+        <Field label="TDS deducted" hint="Deducted at source and paid to the government - not owed to the provider">
+          <input type="number" inputMode="decimal" style={inputStyle}
+            value={v.tdsAmount || ""} onChange={e=>set("tdsAmount", e.target.value)} />
+        </Field>
+
+        {bill > 0 && paidAmt > 0 && (paidAmt + tdsAmt) !== bill && (
           <div style={{ background: out > 0 ? "#EEF0FE" : "#E6F7F2",
             border:`1px solid ${out > 0 ? AMBER : GREEN}`, borderRadius:12, padding:12, marginBottom:14,
             fontSize:13, color:INK, lineHeight:1.5 }}>
             {out > 0
-              ? <span><strong>₹{fmtINR(out)} still to pay</strong> on this bill.</span>
-              : <span><strong>₹{fmtINR(paidAmt - bill)} paid over</strong> the bill amount.</span>}
+              ? <span><strong>₹{fmtINR(out)} still to pay</strong> on this bill.
+                  {!tdsAmt && (
+                    <button type="button" onClick={()=>set("tdsAmount", String(out))}
+                      style={{ display:"block", marginTop:8, padding:"8px 12px", borderRadius:10, border:`1px solid ${AMBER}`,
+                        background:"#fff", color:INK, fontWeight:700, fontSize:12.5, cursor:"pointer" }}>
+                      This ₹{fmtINR(out)} is TDS deducted
+                    </button>
+                  )}
+                </span>
+              : <span><strong>₹{fmtINR(paidAmt + tdsAmt - bill)} paid over</strong> the bill amount.</span>}
+          </div>
+        )}
+        {bill > 0 && paidAmt > 0 && tdsAmt > 0 && (paidAmt + tdsAmt) === bill && (
+          <div style={{ background:"#E6F7F2", border:`1px solid ${GREEN}`, borderRadius:12, padding:12, marginBottom:14, fontSize:13, color:INK }}>
+            Fully settled - ₹{fmtINR(paidAmt)} paid + ₹{fmtINR(tdsAmt)} TDS.
           </div>
         )}
 
@@ -16700,6 +16747,7 @@ const UTILITY_TEMPLATE = [
   { key:"dueDate",     headers:["Due Date","Last Date"], date:true },
   { key:"billAmount",  headers:["Bill Amount","Bill","Amount","Total Bill"], number:true, required:true },
   { key:"paidAmount",  headers:["Amount Paid","Paid","Payment","Paid Amount"], number:true },
+  { key:"tdsAmount",   headers:["TDS","TDS Amount","TDS Deducted"], number:true },
   { key:"paymentDate", headers:["Payment Date","Paid On","Paid Date","Date Paid"], date:true },
   { key:"paymentMode", headers:["Payment Mode","Paid By","Mode"] },
   { key:"cardCharge",  headers:["Card Charge","Surcharge","Convenience Fee","Transaction Charge"], number:true },
