@@ -80,7 +80,10 @@ const GOOGLE_DRIVE_APP_ID = "60621934527";
 
 /* Newest first. Add a block each time something changes. */
 const CHANGELOG = [
-  { v:"6.76", date:"2026-12-08", title:"Fixed Rs 0 on pending requisitions; keep only the categories from Payment to be done, Master and Office Master", items:[
+  { v:"6.76", date:"2026-12-08", title:"Renaming a ledger now renames its payments too; fixed Rs 0 on pending requisitions; keep only the sheet categories", items:[
+    "Renaming a ledger (Ledgers or Employees → Edit → Name, e.g. to the name on the Government ID) now carries the new name onto every payment and requisition under it - Payment Register, Requests and every report show the new name. A confirmation first lists exactly what will change; Cancel changes nothing.",
+    "The old spelling is remembered, so the Excel sheet still matches whether a row carries the old or the new name.",
+    "If a sync already brought the corrected name in from Excel (creating a second ledger and a second copy of each payment), renaming the old ledger to the same new name merges them: the extra ledger is folded in (its bank details fill any blanks), and each copy that repeats a payment already there - same date, site and amount - is removed. The original keeps its paid status and history; genuinely new payments are kept.",
     "Fixed (bug from v6.74): pending requisitions showed Rs 0 when the sheet's Amount After TDS cell showed 0 - usually a formula with nothing to work out yet. That 0 was taken as the net figure, so the whole Amount was recorded as TDS. A 0 there now means \"not filled in\": the row counts its full Amount until a real net figure appears. Rows already saved this way are repaired automatically when the app opens - nothing to do on your side.",
     "Also: a row with Amount blank but Amount After TDS filled now shows that figure instead of Rs 0.",
     "TDS (services, consultancy, rented machinery/vehicles, contractor labour): Amount stays the billed figure and Amount After TDS is what is counted as paid and payable. The one place still counting the billed figure - a ledger's \"we owe\" balance for unpaid requisitions - now uses the net figure too. Also recognised as that column: \"Amount After TDS Deduction\", \"Amt After TDS\", \"After TDS\", \"Net Amt\", \"Net of TDS\".",
@@ -884,6 +887,81 @@ const ROLL_TYPES = ["On Roll","Off Roll"];
 // (see reassignToLedger below), so two ledgers with the identical name will
 // always have their histories mixed together. Warn (don't block - a real
 // same-entity re-entry is legitimate) whenever a save would create that.
+// v6.76: renaming a ledger (e.g. to the name on the person's Government ID)
+// now carries the new name onto every payment/requisition filed under it, so
+// Payment Register, Requests and reports all show the new name. Before this,
+// only the ledger card changed and every payment kept the old spelling.
+//
+// It also remembers the old spelling as a name alias, so a sheet row still
+// carrying the old spelling resolves to the new name instead of coming in as
+// a new payment. And if a sync already brought the corrected name in from
+// Excel - creating a second ledger and a second copy of each payment - the
+// rename merges them: the sync-made ledger is folded into this one, and each
+// sync-made payment that repeats one already here (same Date + Site + Amount)
+// is removed, keeping the original with its paid status and history. The
+// next sync then matches that original exactly by its new name.
+function planLedgerRename(oldV, newV, vendors, reqs){
+  if (!oldV) return null;
+  const oldKey = normKey(oldV.name), newKey = normKey(newV.name);
+  if (!oldKey || !newKey || oldKey === newKey) return null;
+  const all = reqs || [];
+  const linked = all.filter(r => r.vendorId === oldV.id || (!r.vendorId && normKey(r.name) === oldKey));
+  const linkedIds = new Set(linked.map(r => r.id));
+  const target = (vendors||[]).find(x => x.id !== oldV.id && normKey(x.name) === newKey) || null;
+  // payments already filed under the new name: on the sync-made ledger, or
+  // carrying the new name with no ledger link at all
+  const already = all.filter(r => !linkedIds.has(r.id) && (
+    (target && r.vendorId === target.id) || (!r.vendorId && normKey(r.name) === newKey)));
+  const softKey = r => [matchDate(r), String(r.site||"").trim().toLowerCase(), Number(r.amount||0)].join("|");
+  const pool = new Map();
+  linked.forEach(r => { const k = softKey(r); if (!pool.has(k)) pool.set(k, []); pool.get(k).push(r); });
+  const dupes = [];
+  already.forEach(n => {
+    const list = pool.get(softKey(n));
+    if (list && list.length) dupes.push({ keep: list.shift(), drop: n });
+  });
+  return { oldName: oldV.name, newName: newV.name.trim(), linked, target, already, dupes };
+}
+function ledgerRenameMessage(plan){
+  const lines = [`Rename "${plan.oldName}" to "${plan.newName}"?`, ""];
+  lines.push(`• ${plan.linked.length} payment(s)/requisition(s) under "${plan.oldName}" will show "${plan.newName}" - in Payment Register, Requests and every report.`);
+  lines.push(`• "${plan.oldName}" is remembered as the old spelling, so your Excel sheet still matches.`);
+  if (plan.target || plan.already.length) {
+    lines.push(`• "${plan.newName}" already has ${plan.already.length} payment(s)${plan.target ? " and its own ledger" : ""} - probably made by a sync after you corrected the name in Excel. They are merged into this ledger${plan.target ? " and the extra ledger is removed" : ""}.`);
+    if (plan.dupes.length) lines.push(`• ${plan.dupes.length} of those repeat a payment already under "${plan.oldName}" (same date, site and amount). Those ${plan.dupes.length} copies are removed; the original keeps its paid status and history.`);
+  }
+  lines.push("", "Cancel leaves everything as it is.");
+  return lines.join("\n");
+}
+function applyLedgerRename(plan, savedV, vendors, reqs, nameAliases){
+  const finalId = savedV.id;
+  const dropIds = new Set(plan.dupes.map(d => d.drop.id));
+  const linkedIds = new Set(plan.linked.map(r => r.id));
+  const alreadyIds = new Set(plan.already.map(r => r.id));
+  const nextReqs = (reqs||[]).filter(r => !dropIds.has(r.id)).map(r => {
+    if (linkedIds.has(r.id)) return { ...r, name: plan.newName, vendorId: finalId };
+    if (alreadyIds.has(r.id)) return { ...r, vendorId: finalId };
+    return r;
+  });
+  // fold the sync-made ledger in: keep this ledger, fill any blank detail from it
+  let v = { ...savedV, name: plan.newName };
+  if (plan.target) Object.keys(plan.target).forEach(k => {
+    if (k === "id" || k === "name") return;
+    if ((v[k] === "" || v[k] == null) && plan.target[k] !== "" && plan.target[k] != null) v[k] = plan.target[k];
+  });
+  const exists = (vendors||[]).some(x => x.id === v.id);
+  let nextVendors = (vendors||[]).filter(x => !plan.target || x.id !== plan.target.id);
+  nextVendors = exists ? nextVendors.map(x => x.id === v.id ? v : x) : [...nextVendors, v];
+  const oldK = normKey(plan.oldName), newK = normKey(plan.newName);
+  const nextAliases = [
+    ...(nameAliases||[])
+      .filter(a => normKey(a.from) !== oldK && normKey(a.from) !== newK)
+      .map(a => normKey(a.to) === oldK ? { ...a, to: plan.newName } : a),
+    { id: uid(), from: plan.oldName, to: plan.newName },
+  ];
+  return { nextReqs, nextVendors, nextAliases, dropped: dropIds.size };
+}
+
 function warnIfDuplicateLedgerName(vendors, v){
   const dupe = vendors.find(x => x.id !== v.id &&
     String(x.name||"").trim().toLowerCase() === String(v.name||"").trim().toLowerCase());
@@ -5939,7 +6017,7 @@ function ERPApp(){
 
       <main style={{ flex:1, maxWidth:720, width:"100%", margin:"0 auto", padding:"16px 16px 112px" }}>
         {tab==="dashboard" && <Dashboard vendors={vendors} reqs={reqs} setReqs={setReqs} recurring={recurring} setRecurring={setRecurring} expenses={expenses} cashTxns={cashTxns} goTo={navigate} showToast={showToast} sync={syncProps} />}
-        {tab==="vendors" && <VendorsTab vendors={vendors} setVendors={setVendors} reqs={reqs} setReqs={setReqs} lists={lists} setLists={setLists} showToast={showToast} goTo={navigate} openImport={openImport}
+        {tab==="vendors" && <VendorsTab vendors={vendors} setVendors={setVendors} reqs={reqs} setReqs={setReqs} nameAliases={nameAliases} setNameAliases={setNameAliases} lists={lists} setLists={setLists} showToast={showToast} goTo={navigate} openImport={openImport}
           sheets={sheets} syncSheets={syncSheets} sheetSyncBusy={sheetSyncBusy} />}
         {tab==="requisition" && <RequisitionForm vendors={vendors} setVendors={setVendors} reqs={reqs} setReqs={setReqs} expenses={expenses} setExpenses={setExpenses} lists={lists} setLists={setLists} goTo={navigate} openImport={openImport} showToast={showToast} recurring={recurring} setRecurring={setRecurring} />}
         {tab==="export" && <ExportTab reqs={reqs} setReqs={setReqs} vendors={vendors} setVendors={setVendors} lists={lists} setLists={setLists} expenses={expenses} setExpenses={setExpenses} goTo={navigate} openImport={openImport} showToast={showToast} sheets={sheets} syncSheets={syncSheets} sheetSyncBusy={sheetSyncBusy} recurring={recurring} setRecurring={setRecurring} />}
@@ -5967,7 +6045,7 @@ function ERPApp(){
           cashCounts={cashCounts} setCashCounts={setCashCounts} vendors={vendors}
           lists={lists} setLists={setLists} showToast={showToast} goTo={navigate} openImport={openImport}
           sheets={sheets} syncSheets={syncSheets} sheetSyncBusy={sheetSyncBusy} />}
-        {tab==="employees" && <EmployeesTab vendors={vendors} setVendors={setVendors} reqs={reqs} setReqs={setReqs} lists={lists} setLists={setLists} showToast={showToast} goTo={navigate} openImport={openImport}
+        {tab==="employees" && <EmployeesTab vendors={vendors} setVendors={setVendors} reqs={reqs} setReqs={setReqs} nameAliases={nameAliases} setNameAliases={setNameAliases} lists={lists} setLists={setLists} showToast={showToast} goTo={navigate} openImport={openImport}
           sheets={sheets} syncSheets={syncSheets} sheetSyncBusy={sheetSyncBusy} />}
         {tab==="payroll" && <PayrollTab vendors={vendors} setVendors={setVendors} reqs={reqs} setReqs={setReqs} attendance={attendance} setAttendance={setAttendance} lists={lists} setLists={setLists} showToast={showToast} goTo={navigate} openImport={openImport} />}
         {tab==="statement" && <MonthlyStatementTab reqs={reqs} expenses={expenses} cashTxns={cashTxns} cards={cards} recurring={recurring} showToast={showToast} goTo={navigate} />}
@@ -6395,7 +6473,7 @@ function StatCard({ label, value, color, plain }) {
 }
 
 /* ================= VENDORS ================= */
-function VendorsTab({ vendors, setVendors, reqs, setReqs, lists, setLists, showToast, goTo, openImport, sheets, syncSheets, sheetSyncBusy }){
+function VendorsTab({ vendors, setVendors, reqs, setReqs, nameAliases, setNameAliases, lists, setLists, showToast, goTo, openImport, sheets, syncSheets, sheetSyncBusy }){
   const [query, setQuery] = useState("");
   const [editing, setEditing] = useState(null);
   const [showForm, setShowForm] = useState(false);
@@ -6506,6 +6584,17 @@ function VendorsTab({ vendors, setVendors, reqs, setReqs, lists, setLists, showT
   function openEdit(v){ setEditing({...v}); setShowForm(true); }
   function saveVendor(v){
     if (!v.name.trim()) { showToast("Name is required","error"); return; }
+    // v6.76: a rename carries onto the ledger's payments (see planLedgerRename)
+    const plan = planLedgerRename(vendors.find(x => x.id === v.id), v, vendors, reqs);
+    if (plan && (plan.linked.length || plan.already.length || plan.target)) {
+      if (!confirm(ledgerRenameMessage(plan))) return;
+      const out = applyLedgerRename(plan, v, vendors, reqs, nameAliases);
+      setReqs(out.nextReqs); setVendors(out.nextVendors);
+      if (setNameAliases) setNameAliases(out.nextAliases);
+      setShowForm(false);
+      showToast(`Renamed - ${plan.linked.length} payment(s) updated${out.dropped ? `, ${out.dropped} duplicate(s) removed` : ""}`);
+      return;
+    }
     if (!warnIfDuplicateLedgerName(vendors, v)) return;
     const exists = vendors.some(x=>x.id===v.id);
     const next = exists ? vendors.map(x=>x.id===v.id?v:x) : [...vendors, v];
@@ -12611,7 +12700,7 @@ function CashTxnForm({ txn, cards, vendors, lists, setLists, onCancel, onSave })
 }
 
 /* ================= EMPLOYEE MASTER ================= */
-function EmployeesTab({ vendors, setVendors, reqs, setReqs, lists, setLists, showToast, goTo, openImport, sheets, syncSheets, sheetSyncBusy }){
+function EmployeesTab({ vendors, setVendors, reqs, setReqs, nameAliases, setNameAliases, lists, setLists, showToast, goTo, openImport, sheets, syncSheets, sheetSyncBusy }){
   const [query, setQuery] = useState("");
   const [siteFilter, setSiteFilter] = useState("All");
   const [statusFilter, setStatusFilter] = useState("Active");
@@ -12653,6 +12742,17 @@ function EmployeesTab({ vendors, setVendors, reqs, setReqs, lists, setLists, sho
 
   function saveEmp(v){
     if (!v.name.trim()) { showToast("Name is required", "error"); return; }
+    // v6.76: a rename carries onto the employee's salary payments (see planLedgerRename)
+    const plan = planLedgerRename(vendors.find(x => x.id === v.id), v, vendors, reqs);
+    if (plan && (plan.linked.length || plan.already.length || plan.target)) {
+      if (!confirm(ledgerRenameMessage(plan))) return;
+      const out = applyLedgerRename(plan, v, vendors, reqs, nameAliases);
+      setReqs(out.nextReqs); setVendors(out.nextVendors);
+      if (setNameAliases) setNameAliases(out.nextAliases);
+      setEditing(null);
+      showToast(`Renamed - ${plan.linked.length} payment(s) updated${out.dropped ? `, ${out.dropped} duplicate(s) removed` : ""}`);
+      return;
+    }
     if (!warnIfDuplicateLedgerName(vendors, v)) return;
     const exists = vendors.some(x => x.id === v.id);
     setVendors(exists ? vendors.map(x => x.id===v.id ? v : x) : [...vendors, v]);
