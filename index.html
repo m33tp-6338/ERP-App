@@ -52,7 +52,7 @@
 <script type="text/babel" data-presets="react">
 const { useState, useEffect, useCallback, useMemo } = React;
 
-const APP_VERSION = "6.77";
+const APP_VERSION = "6.78";
 
 /* ---------- Google Drive backup ----------
    Paste your own OAuth Client ID below (from Google Cloud Console — see README.md,
@@ -80,6 +80,13 @@ const GOOGLE_DRIVE_APP_ID = "60621934527";
 
 /* Newest first. Add a block each time something changes. */
 const CHANGELOG = [
+  { v:"6.78", date:"2026-12-13", title:"One person, separate ledgers by category - and every ledger split by site", items:[
+    "New on a ledger: \"Covers\" - the categories / sub-categories that ledger is for. For someone who is both an employee and your house owner, give one ledger Salary and the other Rent; for a supplier with a taxi and a water tanker, Transport › Taxi on one and Hire › Water Tanker on the other. Their payments then go to the ledger that covers them, instead of showing under every ledger with that name. One side having Covers is enough - the other takes everything it doesn't claim.",
+    "Saving a ledger's Covers moves that person's existing payments to the right ledger, after a confirmation that lists how many go where (Cancel saves the ledger without moving anything). Payments synced later are filed the same way automatically, and a payment that a sync had linked to the wrong one moves to the ledger that covers it better.",
+    "Adding a second ledger with the same name no longer warns you off when Covers is filled in.",
+    "Every ledger with payments at more than one site now shows a \"By site\" card: total, paid and still-to-pay per site. Tap a site to see only that site's payments; tap again for all.",
+    "Nothing changes for a name with a single ledger, or for same-name ledgers until Covers is set.",
+  ]},
   { v:"6.77", date:"2026-12-11", title:"Utility bills understand TDS; ledgers get their bank account and IFSC from synced payments; long account numbers no longer come in as 1.23457E+14", items:[
     "Utilities: a bill can now record TDS deducted. Bill - Amount paid - TDS is what is still to pay, so a bill paid net of TDS (e.g. Rs 1,26,000 bill, Rs 1,23,600 paid, Rs 2,400 TDS) no longer shows Rs 2,400 owed. When a bill shows a shortfall, one tap - \"This Rs X is TDS deducted\" - records it. Bills made from a payment carry its TDS across, bills already made from a TDS payment are corrected automatically when the app opens, and the Utilities export and import have a TDS column.",
     "Fixed: a bank account number typed in Excel as a plain number (12 digits or more - most Indian accounts) was read as Excel's rounded display, e.g. 1.23457E+14 instead of 123456789012345. Every sync and Import from Excel now reads the full digits. Amounts are not affected. Note: Excel itself keeps only 15 digits for a number, so an 18-digit account must be typed as text in the sheet (start it with an apostrophe ').",
@@ -913,7 +920,7 @@ function planLedgerRename(oldV, newV, vendors, reqs){
   const oldKey = normKey(oldV.name), newKey = normKey(newV.name);
   if (!oldKey || !newKey || oldKey === newKey) return null;
   const all = reqs || [];
-  const linked = all.filter(r => r.vendorId === oldV.id || (!r.vendorId && normKey(r.name) === oldKey));
+  const linked = all.filter(r => reqInLedger(r, oldV, vendors));   // v6.78: covers-aware
   const linkedIds = new Set(linked.map(r => r.id));
   const target = (vendors||[]).find(x => x.id !== oldV.id && normKey(x.name) === newKey) || null;
   // payments already filed under the new name: on the sync-made ledger, or
@@ -970,14 +977,48 @@ function applyLedgerRename(plan, savedV, vendors, reqs, nameAliases){
   return { nextReqs, nextVendors, nextAliases, dropped: dropIds.size };
 }
 
+// v6.78: after a ledger's Covers changes (or a second ledger with the same
+// name is added), move that person's payments to whichever same-name ledger
+// now covers them. Returns the moves; nothing is changed until the caller
+// applies them. A payment that still can't be told apart is left as it is.
+function planCoverRelink(nextVendors, reqs, nameKey){
+  const ix = ledgerIndex(nextVendors);
+  const group = ix.byName.get(nameKey) || [];
+  if (group.length < 2) return [];
+  const ids = new Set(group.map(v => v.id));
+  const moves = [];
+  (reqs||[]).forEach(r => {
+    if (ledgerNameKey(r.name) !== nameKey && !ids.has(r.vendorId)) return;
+    const to = ledgerIdForReq(r, nextVendors, true);
+    if (to !== undefined && to !== r.vendorId) moves.push({ id: r.id, to });
+  });
+  return moves;
+}
+function confirmCoverRelink(moves, nextVendors){
+  if (!moves.length) return true;
+  const byTo = new Map();
+  moves.forEach(m => byTo.set(m.to, (byTo.get(m.to)||0) + 1));
+  const ix = ledgerIndex(nextVendors);
+  const lines = [...byTo.entries()].map(([id, n]) => {
+    const v = ix.byId.get(id);
+    return `• ${n} payment(s) → ${v ? v.name : "?"}${v && v.ledgerType ? ` (${v.ledgerType})` : ""}${v && (v.covers||[]).length ? ` - covers ${(v.covers).join(", ")}` : ""}`;
+  });
+  return confirm(`Move payments to the ledger that covers their category?\n\n${lines.join("\n")}\n\nPayments themselves are not changed - only which ledger they show under. Cancel saves the ledger without moving anything.`);
+}
+
 function warnIfDuplicateLedgerName(vendors, v){
   const dupe = vendors.find(x => x.id !== v.id &&
     String(x.name||"").trim().toLowerCase() === String(v.name||"").trim().toLowerCase());
   if (!dupe) return true;
+  // v6.78: two ledgers for the same person are fine once each says what it Covers
+  const sameNameAll = vendors.filter(x => x.id !== v.id && ledgerNameKey(x.name) === ledgerNameKey(v.name));
+  // one side having Covers is enough: the other ledger takes everything it doesn't claim
+  if ((v.covers||[]).length || sameNameAll.every(x => (x.covers||[]).length)) return true;
   return confirm(
     `A ledger named "${dupe.name}" already exists${dupe.ledgerType ? ` (${dupe.ledgerType})` : ""}.\n\n` +
-    `If this is the same real person or company, use that existing ledger instead - two ledgers ` +
-    `with an identical name will have their payment histories mixed together and cannot be told apart.\n\n` +
+    `If this is the same person in a second role (e.g. employee AND house owner, or taxi AND water tanker), ` +
+    `that's fine - fill in "Covers" on both ledgers (e.g. Salary on one, Rent on the other) so each gets ` +
+    `only its own payments. Without Covers, their payments show under both.\n\n` +
     `If this is a different person who just happens to share the name, add something to tell them ` +
     `apart (e.g. "${v.name} (Site B)") before saving.\n\n` +
     `Save with this name anyway?`
@@ -1432,8 +1473,104 @@ const LEDGER_KINDS = [
   { k:"Opening - they owe", side:"they", help:"What they already owed you when you started." },
 ];
 
-function partyBalance(vendor, reqs, entries){
-  const mine = (r) => r.vendorId === vendor.id ||
+// v6.78: one person can need more than one ledger - an employee who is also
+// the house owner, a taxi supplier who also rents a water tanker to site.
+// Until now a ledger took every payment with its link OR simply its name, so
+// two ledgers with the same name both showed all of that person's payments.
+// A ledger can now say which categories / sub-categories it "covers"
+// (v.covers, e.g. ["Salary"] or ["Hire › Water Tanker"]). When several
+// ledgers share a payment's name, the payment goes to the one whose Covers
+// matches it best (sub-category beats category; a ledger with no Covers
+// takes what nobody else claims). With a single ledger per name - or no
+// Covers set anywhere - everything works exactly as before.
+const COVER_SEP = " › ";
+function ledgerNameKey(n){ return String(n||"").trim().toLowerCase(); }
+function ledgerCoverScore(v, r){
+  const cov = (v && v.covers) || [];
+  if (!cov.length) return 0;                       // covers everything not claimed elsewhere
+  const c = ledgerNameKey(r.category), sc = ledgerNameKey(r.subCategory);
+  let best = -1;                                   // -1: this ledger is NOT for this payment
+  cov.forEach(x => {
+    const [cc, ss] = String(x).split(COVER_SEP);
+    if (ledgerNameKey(cc) !== c) return;
+    if (!ss) best = Math.max(best, 1);
+    else if (ledgerNameKey(ss) === sc) best = Math.max(best, 2);
+  });
+  return best;
+}
+const _ledgerIdxCache = new WeakMap();
+function ledgerIndex(vendors){
+  const arr = vendors || [];
+  let ix = _ledgerIdxCache.get(arr);
+  if (!ix) {
+    ix = { byId: new Map(), byName: new Map() };
+    arr.forEach(v => {
+      ix.byId.set(v.id, v);
+      const k = ledgerNameKey(v.name); if (!k) return;
+      if (!ix.byName.has(k)) ix.byName.set(k, []);
+      ix.byName.get(k).push(v);
+    });
+    if (vendors) _ledgerIdxCache.set(vendors, ix);
+  }
+  return ix;
+}
+// Which ledger a payment belongs to: an id, or undefined when it can't be told
+// apart (then the old "link or same name" rule applies, as before).
+function ledgerIdForReq(r, vendors, ignoreLink){
+  const ix = ledgerIndex(vendors);
+  const linked = (!ignoreLink && r.vendorId) ? ix.byId.get(r.vendorId) : null;
+  const same = ix.byName.get(ledgerNameKey(r.name)) || [];
+  if (linked) {
+    const group = ix.byName.get(ledgerNameKey(linked.name)) || [];
+    if (group.length <= 1) return linked.id;
+    // several ledgers share this name: the existing link stands only while
+    // no other one covers this payment better (e.g. a rent payment that a
+    // sync linked to the employee ledger moves to the house-owner ledger)
+    const mine = ledgerCoverScore(linked, r);
+    if (mine >= 0 && group.every(v => v.id === linked.id || ledgerCoverScore(v, r) <= mine)) return linked.id;
+  }
+  const pool = same.length ? same : (linked ? (ix.byName.get(ledgerNameKey(linked.name)) || []) : []);
+  if (pool.length === 0) return linked ? linked.id : undefined;
+  if (pool.length === 1) return pool[0].id;
+  let top = -2, winners = [];
+  pool.forEach(v => { const sc = ledgerCoverScore(v, r); if (sc > top) { top = sc; winners = [v]; } else if (sc === top) winners.push(v); });
+  return (winners.length === 1 && top >= 0) ? winners[0].id : undefined;
+}
+// v6.78 (speed): which payments belong to which ledger, worked out once per
+// (payments, ledgers) pair instead of once per ledger per payment.
+const _ledgerReqIdxCache = new WeakMap();
+function ledgerReqIndex(reqs, vendors){
+  let inner = _ledgerReqIdxCache.get(reqs);
+  if (!inner) { inner = new WeakMap(); _ledgerReqIdxCache.set(reqs, inner); }
+  let m = inner.get(vendors);
+  if (m) return m;
+  m = new Map();
+  const ix = ledgerIndex(vendors);
+  const push = (id, r) => { if (!m.has(id)) m.set(id, []); m.get(id).push(r); };
+  (reqs||[]).forEach(r => {
+    const id = ledgerIdForReq(r, vendors);
+    if (id !== undefined) { push(id, r); return; }
+    // can't be told apart: old rule - its link, plus every ledger with its name
+    const seen = new Set();
+    if (r.vendorId) { seen.add(r.vendorId); push(r.vendorId, r); }
+    (ix.byName.get(ledgerNameKey(r.name)) || []).forEach(v => { if (!seen.has(v.id)) { seen.add(v.id); push(v.id, r); } });
+  });
+  inner.set(vendors, m);
+  return m;
+}
+function ledgerReqs(v, reqs, vendors){
+  return (reqs && vendors) ? (ledgerReqIndex(reqs, vendors).get(v.id) || []) : null;
+}
+function reqInLedger(r, v, vendors){
+  if (vendors) {
+    const id = ledgerIdForReq(r, vendors);
+    if (id !== undefined) return id === v.id;
+  }
+  return r.vendorId === v.id || (!!ledgerNameKey(v.name) && ledgerNameKey(r.name) === ledgerNameKey(v.name));
+}
+
+function partyBalance(vendor, reqs, entries, vendors){
+  const mine = vendors ? (r) => reqInLedger(r, vendor, vendors) : (r) => r.vendorId === vendor.id ||
     (!r.vendorId && String(r.name||"").trim().toLowerCase() === String(vendor.name||"").trim().toLowerCase());
   const rows = (reqs||[]).filter(r => mine(r) && !isRolledUp(r));
 
@@ -6627,10 +6764,10 @@ function VendorsTab({ vendors, setVendors, reqs, setReqs, nameAliases, setNameAl
   // ledgerPosition() a second time for the same vendor in the same render.
   const posByVendor = useMemo(() => {
     const m = new Map();
-    vendors.forEach(v => m.set(v.id, ledgerPosition(v, reqs)));
+    vendors.forEach(v => m.set(v.id, ledgerPosition(v, reqs, vendors)));
     return m;
   }, [vendors, reqs]);
-  const posOf = (v) => posByVendor.get(v.id) || ledgerPosition(v, reqs);
+  const posOf = (v) => posByVendor.get(v.id) || ledgerPosition(v, reqs, vendors);
   const LEDGER_SORTS = [
     { k:"name",     label:"Name",        get:v=>String(v.name||"").toLowerCase() },
     { k:"type",     label:"Type",        get:v=>v.ledgerType||"Vendor" },
@@ -6729,6 +6866,15 @@ function VendorsTab({ vendors, setVendors, reqs, setReqs, nameAliases, setNameAl
     const exists = vendors.some(x=>x.id===v.id);
     const next = exists ? vendors.map(x=>x.id===v.id?v:x) : [...vendors, v];
     setVendors(next);
+    // v6.78: re-file this person's payments by Covers when it matters
+    const moves = planCoverRelink(next, reqs, ledgerNameKey(v.name));
+    if (moves.length && confirmCoverRelink(moves, next)) {
+      const to = new Map(moves.map(m => [m.id, m.to]));
+      setReqs(reqs.map(r => to.has(r.id) ? { ...r, vendorId: to.get(r.id) } : r));
+      showToast(`Ledger saved · ${moves.length} payment(s) moved`);
+      setShowForm(false);
+      return;
+    }
     setShowForm(false);
     showToast("Ledger saved");
   }
@@ -6986,6 +7132,52 @@ async function shareVendorBank(v){
   return shareText(`${v.name} - Bank Details`, text);
 }
 
+// v6.78: which categories / sub-categories this ledger is for. Only needed
+// when one person has more than one ledger (employee + house owner, taxi +
+// water tanker); left empty, the ledger takes everything as before.
+function CoversPicker({ v, setV, lists }){
+  const [cat, setCat] = useState("");
+  const [sub, setSub] = useState("");
+  const cats = (lists && lists.categories) || [];
+  const subs = cat ? (((lists && lists.subCategories) || {})[cat] || []) : [];
+  const cov = v.covers || [];
+  function add(){
+    if (!cat) return;
+    const item = sub ? `${cat}${COVER_SEP}${sub}` : cat;
+    if (!cov.includes(item)) setV(prev => ({ ...prev, covers: [...(prev.covers||[]), item] }));
+    setSub("");
+  }
+  return (
+    <Field label="Covers (only if this person has more than one ledger)"
+      hint="e.g. Salary for their Employee ledger and Rent for their House Owner ledger. Their payments then go to the ledger whose Covers matches the payment's category or sub-category. Leave empty to take everything.">
+      {cov.length > 0 && (
+        <div style={{ display:"flex", flexWrap:"wrap", gap:6, marginBottom:8 }}>
+          {cov.map(x => (
+            <span key={x} style={{ display:"inline-flex", alignItems:"center", gap:6, borderRadius:999, padding:"6px 10px",
+              background:"#EEF0FE", border:`1px solid ${AMBER}`, fontSize:12.5, fontWeight:600, color:INK }}>
+              {x}
+              <button type="button" onClick={() => setV(prev => ({ ...prev, covers: (prev.covers||[]).filter(y => y !== x) }))}
+                style={{ border:"none", background:"none", cursor:"pointer", color:RED, fontWeight:700, padding:0 }}>×</button>
+            </span>
+          ))}
+        </div>
+      )}
+      <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr auto", gap:6 }}>
+        <select style={inputStyle} value={cat} onChange={e => { setCat(e.target.value); setSub(""); }}>
+          <option value="">Category…</option>
+          {cats.map(c => <option key={c} value={c}>{c}</option>)}
+        </select>
+        <select style={inputStyle} value={sub} onChange={e => setSub(e.target.value)} disabled={!subs.length}>
+          <option value="">{subs.length ? "All sub-categories" : "—"}</option>
+          {subs.map(x => <option key={x} value={x}>{x}</option>)}
+        </select>
+        <button type="button" onClick={add} disabled={!cat}
+          style={{ padding:"0 14px", borderRadius:12, border:"none", background: cat ? AMBER : SAND, color:"#fff", fontWeight:700, cursor: cat ? "pointer" : "default" }}>Add</button>
+      </div>
+    </Field>
+  );
+}
+
 function VendorForm({ vendor, lists, setLists, onCancel, onSave }){
   const [v, setV] = useState({ ...vendor, sites: vendor.sites || [], ledgerType: vendor.ledgerType || "Vendor" });
   const allSites = (lists && lists.sites) ? lists.sites : [];
@@ -7032,6 +7224,8 @@ function VendorForm({ vendor, lists, setLists, onCancel, onSave }){
             <textarea style={{...inputStyle, resize:"vertical"}} rows={2} value={v.itemsOrServices||""} onChange={e=>set("itemsOrServices",e.target.value)} placeholder="e.g. Cement, TMT bars · or: Tally software support" />
           </Field>
         )}
+
+        <CoversPicker v={v} setV={setV} lists={lists} />
 
         <Field label="Sites" hint="Leave all unticked if this party is common to every site">
           {allSites.length === 0 ? (
@@ -7151,9 +7345,9 @@ function VendorForm({ vendor, lists, setLists, onCancel, onSave }){
 /* ---------- Vendor Ledger (sub-page) ---------- */
 function VendorLedger({ vendor, reqs, setReqs, vendors, setVendors, showToast, onBack, onEdit, onDelete }){
   const rows = useMemo(() => {
-    return reqs.filter(r => r.vendorId === vendor.id || r.name === vendor.name)
+    return [...(ledgerReqs(vendor, reqs, vendors) || reqs.filter(r => reqInLedger(r, vendor, vendors)))]
       .sort((a,b) => b.createdAt - a.createdAt);
-  }, [reqs, vendor]);
+  }, [reqs, vendor, vendors]);
 
   // v6.68: flag an exact duplicate (same Date+Site+Amount) sitting twice
   // within THIS one ledger already - the "entry of money paid on a Date is
@@ -7173,6 +7367,23 @@ function VendorLedger({ vendor, reqs, setReqs, vendors, setVendors, showToast, o
     return t;
   }, [rows]);
   const grandTotal = Object.values(totals).reduce((a,b)=>a+b,0);
+  // v6.78: a vendor shared by several sites - its payments split by the Site
+  // written on each one, with a tap to see just one site's.
+  const [siteFilter, setSiteFilter] = useState("");
+  const bySite = useMemo(() => {
+    const m = new Map();
+    rows.forEach(r => {
+      const k = String(r.site||"").trim() || "(no site)";
+      const e = m.get(k) || { site:k, total:0, paid:0, open:0, n:0 };
+      const a = reqAmt(r);
+      e.total += a; e.n++;
+      if (isInRegister(r)) e.paid += a; else e.open += a;
+      m.set(k, e);
+    });
+    return [...m.values()].sort((a,b) => b.total - a.total);
+  }, [rows]);
+  const shownRows = useMemo(() => siteFilter
+    ? rows.filter(r => (String(r.site||"").trim() || "(no site)") === siteFilter) : rows, [rows, siteFilter]);
 
   // ---- selecting entries + reassigning them to a different, correctly
   // distinct ledger (for two real people who happen to share a name) ----
@@ -7362,7 +7573,7 @@ function VendorLedger({ vendor, reqs, setReqs, vendors, setVendors, showToast, o
       </div>
 
       {(() => {
-        const pos = ledgerPosition(vendor, reqs);
+        const pos = ledgerPosition(vendor, reqs, vendors);
         if (!pos.rows.length) return null;
         const tone = pos.side === "Creditor" ? AMBER : pos.side === "Debtor" ? GREEN : MUTED;
         return (
@@ -7551,16 +7762,39 @@ function VendorLedger({ vendor, reqs, setReqs, vendors, setVendors, showToast, o
         </div>
       )}
 
-      <div style={{ fontWeight:700, marginBottom:8, color:INK, fontSize:14 }}>Transaction History</div>
-      {rows.length===0 ? <EmptyState text="No requisitions recorded for this vendor yet." /> : (
+      {bySite.length > 1 && (
+        <div style={{ background:SURFACE, borderRadius:16, padding:14, marginBottom:14, border:`1px solid ${SAND}` }}>
+          <div style={{ fontWeight:700, fontSize:14, color:INK, marginBottom:8 }}>By site</div>
+          {bySite.map(g => {
+            const on = siteFilter === g.site;
+            return (
+              <button key={g.site} type="button" onClick={() => { setSiteFilter(on ? "" : g.site); setSelected(new Set()); }}
+                style={{ display:"flex", width:"100%", justifyContent:"space-between", alignItems:"center", gap:8, textAlign:"left",
+                  padding:"9px 10px", marginBottom:6, borderRadius:12, cursor:"pointer",
+                  border:`2px solid ${on ? AMBER : SAND}`, background: on ? "#EEF0FE" : "#fff" }}>
+                <span style={{ fontWeight:700, fontSize:13.5, color:INK }}>{g.site}
+                  <span style={{ display:"block", fontWeight:400, fontSize:12, color:MUTED }}>
+                    {g.n} entr{g.n===1?"y":"ies"} · paid ₹{fmtINR(g.paid)}{g.open ? ` · to pay ₹${fmtINR(g.open)}` : ""}
+                  </span>
+                </span>
+                <span style={{ fontWeight:700, fontSize:14, color:INK, whiteSpace:"nowrap" }}>₹{fmtINR(g.total)}</span>
+              </button>
+            );
+          })}
+          {siteFilter && <div style={{ fontSize:12, color:MUTED }}>Showing {siteFilter} only - tap it again to show all sites.</div>}
+        </div>
+      )}
+
+      <div style={{ fontWeight:700, marginBottom:8, color:INK, fontSize:14 }}>Transaction History{siteFilter ? ` · ${siteFilter}` : ""}</div>
+      {shownRows.length===0 ? <EmptyState text="No requisitions recorded for this vendor yet." /> : (
         <React.Fragment>
           {canReassign && (
-            <SelectAllBar count={selected.size} total={rows.length}
-              onToggleAll={()=>setSelected(selected.size===rows.length ? new Set() : new Set(rows.map(r=>r.id)))}
+            <SelectAllBar count={selected.size} total={shownRows.length}
+              onToggleAll={()=>setSelected(selected.size===shownRows.length ? new Set() : new Set(shownRows.map(r=>r.id)))}
               hint="Select to reassign or delete" />
           )}
           <div style={{ display:"flex", flexDirection:"column", gap:8, marginBottom: selected.size ? 90 : 0 }}>
-            {rows.map(r => {
+            {shownRows.map(r => {
               const isDup = dupKeysInLedger.has(mergeDupKey(r));
               return (
               <div key={r.id} style={{ background:SURFACE, borderRadius:16, padding:14,
@@ -9426,14 +9660,16 @@ function combinedSpending(reqs, cashTxns, monthFilter, siteFilter, cards){
 // Where a ledger stands with us. Anything unpaid is money we owe them, a
 // creditor. Anything overpaid and not yet recovered is money they owe us, a
 // debtor. A ledger can be both at once, so the net decides which it is today.
-function ledgerRows(v, reqs){
+function ledgerRows(v, reqs, vendors){
   const nm = String(v.name||"").trim().toLowerCase();
+  const fast = ledgerReqs(v, reqs, vendors);
+  if (fast) return fast.filter(r => !isRolledUp(r));
   return (reqs||[]).filter(r =>
     !isRolledUp(r) &&
-    (r.vendorId === v.id || (nm && String(r.name||"").trim().toLowerCase() === nm)));
+    (vendors ? reqInLedger(r, v, vendors) : (r.vendorId === v.id || (nm && String(r.name||"").trim().toLowerCase() === nm))));
 }
-function ledgerPosition(v, reqs){
-  const rows = ledgerRows(v, reqs);
+function ledgerPosition(v, reqs, vendors){
+  const rows = ledgerRows(v, reqs, vendors);
   const billed = rows.reduce((a,r)=>a+Number(r.amount||0), 0);
   const paidRows = rows.filter(isInRegister);
   const paid = paidRows.reduce((a,r)=>a+Number(r.paidAmount || r.amount || 0), 0);
@@ -12904,7 +13140,17 @@ function EmployeesTab({ vendors, setVendors, reqs, setReqs, nameAliases, setName
     }
     if (!warnIfDuplicateLedgerName(vendors, v)) return;
     const exists = vendors.some(x => x.id === v.id);
-    setVendors(exists ? vendors.map(x => x.id===v.id ? v : x) : [...vendors, v]);
+    const next = exists ? vendors.map(x => x.id===v.id ? v : x) : [...vendors, v];
+    setVendors(next);
+    // v6.78: re-file this person's payments by Covers when it matters
+    const moves = planCoverRelink(next, reqs, ledgerNameKey(v.name));
+    if (moves.length && confirmCoverRelink(moves, next)) {
+      const to = new Map(moves.map(m => [m.id, m.to]));
+      setReqs(reqs.map(r => to.has(r.id) ? { ...r, vendorId: to.get(r.id) } : r));
+      setEditing(null);
+      showToast(`Employee saved · ${moves.length} payment(s) moved`);
+      return;
+    }
     setEditing(null);
     showToast("Employee saved");
   }
@@ -12950,11 +13196,11 @@ function EmployeesTab({ vendors, setVendors, reqs, setReqs, nameAliases, setName
       "Monthly Salary":Number(v.salary)||0, "Phone":v.phone||"", "Email":v.email||"",
       "PAN":v.pan||"", "UAN":v.uan||"", "ESIC":v.esic||"",
       "Bank Name":v.bankName||"", "A/c No.":v.accNo||"", "IFSC Code":v.ifsc||"",
-      "Billed":ledgerPosition(v, reqs).billed,
-      "Paid":ledgerPosition(v, reqs).paid,
-      "We Owe":ledgerPosition(v, reqs).payable,
-      "They Owe Us":ledgerPosition(v, reqs).receivable,
-      "Position":ledgerPosition(v, reqs).side,
+      "Billed":ledgerPosition(v, reqs, vendors).billed,
+      "Paid":ledgerPosition(v, reqs, vendors).paid,
+      "We Owe":ledgerPosition(v, reqs, vendors).payable,
+      "They Owe Us":ledgerPosition(v, reqs, vendors).receivable,
+      "Position":ledgerPosition(v, reqs, vendors).side,
     });
     const cols = [{wch:16},{wch:24},{wch:20},{wch:16},{wch:20},{wch:12},{wch:16},{wch:14},{wch:14},{wch:14},{wch:16},{wch:24},{wch:14},{wch:16},{wch:16},{wch:18},{wch:22},{wch:14}];
     const wb = XLSX.utils.book_new();
@@ -13069,8 +13315,8 @@ function EmployeesTab({ vendors, setVendors, reqs, setReqs, nameAliases, setName
       ) : (
         <div style={{ display:"flex", flexDirection:"column", gap:8, marginBottom: selected.size ? 100 : 20 }}>
           {filtered.map(v => {
-            const paidTotal = reqs
-              .filter(r => (r.vendorId === v.id || r.name === v.name) && isInRegister(r))
+            const paidTotal = (ledgerReqs(v, reqs, vendors) || [])
+              .filter(r => isInRegister(r))
               .reduce((s,r)=>s+Number(r.paidAmount || r.amount || 0), 0);
             const st = v.empStatus || "Active";
             return (
