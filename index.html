@@ -52,7 +52,7 @@
 <script type="text/babel" data-presets="react">
 const { useState, useEffect, useCallback, useMemo } = React;
 
-const APP_VERSION = "6.78";
+const APP_VERSION = "6.79";
 
 /* ---------- Google Drive backup ----------
    Paste your own OAuth Client ID below (from Google Cloud Console — see README.md,
@@ -80,6 +80,12 @@ const GOOGLE_DRIVE_APP_ID = "60621934527";
 
 /* Newest first. Add a block each time something changes. */
 const CHANGELOG = [
+  { v:"6.79", date:"2026-12-14", title:"Same name, different people at different sites - kept apart by Site, then category and sub-category", items:[
+    "Two different people with the same name at different sites: tick each ledger's Sites (Ledgers → Edit → Sites). Their payments are then kept apart by the Site written on each payment - a ledger with Sites ticked never takes a payment from another site.",
+    "Within a site, Covers still decides by category / sub-category (v6.78), so site, category and sub-category can all be combined - e.g. Mohan at SANGANER for Labour, another Mohan at SANGANER for Transport › Taxi, and a third Mohan at KUPPAM.",
+    "A ledger tied to the payment's site wins over an equally good ledger common to all sites. A payment at a site none of them is for still shows under each, as before.",
+    "Saving the Sites moves the existing payments after a confirmation that now says which site each ledger is for. Adding a same-name ledger with Sites ticked no longer warns you off.",
+  ]},
   { v:"6.78", date:"2026-12-13", title:"One person, separate ledgers by category - and every ledger split by site", items:[
     "New on a ledger: \"Covers\" - the categories / sub-categories that ledger is for. For someone who is both an employee and your house owner, give one ledger Salary and the other Rent; for a supplier with a taxi and a water tanker, Transport › Taxi on one and Hire › Water Tanker on the other. Their payments then go to the ledger that covers them, instead of showing under every ledger with that name. One side having Covers is enough - the other takes everything it doesn't claim.",
     "Saving a ledger's Covers moves that person's existing payments to the right ledger, after a confirmation that lists how many go where (Cancel saves the ledger without moving anything). Payments synced later are filed the same way automatically, and a payment that a sync had linked to the wrong one moves to the ledger that covers it better.",
@@ -1001,9 +1007,10 @@ function confirmCoverRelink(moves, nextVendors){
   const ix = ledgerIndex(nextVendors);
   const lines = [...byTo.entries()].map(([id, n]) => {
     const v = ix.byId.get(id);
-    return `• ${n} payment(s) → ${v ? v.name : "?"}${v && v.ledgerType ? ` (${v.ledgerType})` : ""}${v && (v.covers||[]).length ? ` - covers ${(v.covers).join(", ")}` : ""}`;
+    const tag = v ? [v.ledgerType, (v.sites||[]).length ? (v.sites).join(", ") : "all sites", (v.covers||[]).length ? `covers ${(v.covers).join(", ")}` : ""].filter(Boolean).join(" · ") : "";
+    return `• ${n} payment(s) → ${v ? v.name : "?"}${tag ? ` (${tag})` : ""}`;
   });
-  return confirm(`Move payments to the ledger that covers their category?\n\n${lines.join("\n")}\n\nPayments themselves are not changed - only which ledger they show under. Cancel saves the ledger without moving anything.`);
+  return confirm(`Move payments to the ledger that matches their site, category and sub-category?\n\n${lines.join("\n")}\n\nPayments themselves are not changed - only which ledger they show under. Cancel saves the ledger without moving anything.`);
 }
 
 function warnIfDuplicateLedgerName(vendors, v){
@@ -1013,12 +1020,14 @@ function warnIfDuplicateLedgerName(vendors, v){
   // v6.78: two ledgers for the same person are fine once each says what it Covers
   const sameNameAll = vendors.filter(x => x.id !== v.id && ledgerNameKey(x.name) === ledgerNameKey(v.name));
   // one side having Covers is enough: the other ledger takes everything it doesn't claim
-  if ((v.covers||[]).length || sameNameAll.every(x => (x.covers||[]).length)) return true;
+  const tells = x => (x.covers||[]).length || (x.sites||[]).length;   // v6.79: Sites tell them apart too
+  if (tells(v) || sameNameAll.every(tells)) return true;
   return confirm(
     `A ledger named "${dupe.name}" already exists${dupe.ledgerType ? ` (${dupe.ledgerType})` : ""}.\n\n` +
     `If this is the same person in a second role (e.g. employee AND house owner, or taxi AND water tanker), ` +
     `that's fine - fill in "Covers" on both ledgers (e.g. Salary on one, Rent on the other) so each gets ` +
-    `only its own payments. Without Covers, their payments show under both.\n\n` +
+    `only its own payments. A different person with the same name at another site: tick that ledger's Sites. ` +
+    `Without Covers or Sites, their payments show under both.\n\n` +
     `If this is a different person who just happens to share the name, add something to tell them ` +
     `apart (e.g. "${v.name} (Site B)") before saving.\n\n` +
     `Save with this name anyway?`
@@ -1485,9 +1494,21 @@ const LEDGER_KINDS = [
 // Covers set anywhere - everything works exactly as before.
 const COVER_SEP = " › ";
 function ledgerNameKey(n){ return String(n||"").trim().toLowerCase(); }
+// v6.79: the ledger's Sites take part too - two different people with the
+// same name at different sites are told apart by the Site written on each
+// payment. A ledger with Sites ticked never takes a payment from another
+// site; one with no Sites ticked is common to every site, as the form says.
+// Within a site, Covers (category / sub-category) decides as in v6.78, and a
+// ledger tied to the payment's site beats an equally good common one.
 function ledgerCoverScore(v, r){
+  const sites = ((v && v.sites) || []).map(ledgerNameKey).filter(Boolean);
+  let siteBonus = 0;
+  if (sites.length) {
+    if (!sites.includes(ledgerNameKey(r.site))) return -1;   // a different site's ledger
+    siteBonus = 0.5;
+  }
   const cov = (v && v.covers) || [];
-  if (!cov.length) return 0;                       // covers everything not claimed elsewhere
+  if (!cov.length) return siteBonus;               // covers everything not claimed elsewhere
   const c = ledgerNameKey(r.category), sc = ledgerNameKey(r.subCategory);
   let best = -1;                                   // -1: this ledger is NOT for this payment
   cov.forEach(x => {
@@ -1496,7 +1517,7 @@ function ledgerCoverScore(v, r){
     if (!ss) best = Math.max(best, 1);
     else if (ledgerNameKey(ss) === sc) best = Math.max(best, 2);
   });
-  return best;
+  return best < 0 ? -1 : best + siteBonus;
 }
 const _ledgerIdxCache = new WeakMap();
 function ledgerIndex(vendors){
@@ -7227,7 +7248,7 @@ function VendorForm({ vendor, lists, setLists, onCancel, onSave }){
 
         <CoversPicker v={v} setV={setV} lists={lists} />
 
-        <Field label="Sites" hint="Leave all unticked if this party is common to every site">
+        <Field label="Sites" hint="Leave all unticked if this party is common to every site. If two different people share this name, tick each one's site - their payments are then kept apart by the Site on each payment.">
           {allSites.length === 0 ? (
             <div style={{ fontSize:13, color:MUTED }}>No sites in your list yet — add them in Settings → Dropdown lists.</div>
           ) : (
