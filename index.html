@@ -278,7 +278,8 @@ const GOOGLE_DRIVE_APP_ID = "60621934527";
 
 /* Newest first. Add a block each time something changes. */
 const CHANGELOG = [
-  { v:"6.81", date:"2026-12-14", title:"Ledgers show the Payment Date", items:[
+  { v:"6.81", date:"2026-12-14", title:"Ledgers show the Payment Date; Payroll picks up salaries paid from Payment to be done", items:[
+    "Payroll: a payment whose category or sub-category says Salary and has a Payment Date now shows on that employee's Payroll row as \"Paid Rs X · date · from Payment to be done\" - for the month BEFORE the payment date (paid 5 December = November's salary). It's matched to the employee by name, Sites and Covers, and the Generate button is hidden so the salary isn't raised twice.",
     "Tapping a ledger now shows each entry's Payment Date instead of the requisition's first-column date, and lists them newest payment first. An entry not paid yet shows \"Raised <date> · not paid yet\".",
   ]},
   { v:"6.80", date:"2026-12-14", title:"New look: McLaren papaya on anthracite - glass design, Dark and Light mode, smooth animations", items:[
@@ -13674,6 +13675,7 @@ function PayrollTab({ vendors, setVendors, reqs, setReqs, attendance, setAttenda
     () => (attendance||[]).filter(a => a.month === month),
     [attendance, month]);
 
+  const syncedPaid = useMemo(() => syncedSalaryByEmployee(reqs, vendors, month), [reqs, vendors, month]);
   const rows = useMemo(() => employees.map(v => {
     const isVar = (v.payType||"Fixed") === "Attendance-based";
     const att = isVar ? monthAttendance.find(a => a.vendorId === v.id) : null;
@@ -13682,10 +13684,12 @@ function PayrollTab({ vendors, setVendors, reqs, setReqs, attendance, setAttenda
     const amount = isVar
       ? (att ? computeAttendancePay(v.salary, month, att.daysPresent) : 0)
       : Number(v.salary||0);
-    const already = (reqs||[]).find(r => r.vendorId === v.id && r.salaryMonth === month);
+    const synced = syncedPaid.get(v.id) || [];
+    const already = (reqs||[]).find(r => r.vendorId === v.id && r.salaryMonth === month) || synced[0] || null;
+    const paidSynced = synced.reduce((a, r) => a + reqAmt(r), 0);
     const eligible = !noSalary && !missingAttendance && !already && amount > 0;
-    return { v, isVar, att, noSalary, missingAttendance, amount, already, eligible };
-  }), [employees, monthAttendance, reqs, month]);
+    return { v, isVar, att, noSalary, missingAttendance, amount, already, eligible, synced, paidSynced };
+  }), [employees, monthAttendance, reqs, month, syncedPaid]);
 
   const totalFixed = rows.filter(r=>!r.isVar).reduce((s,r)=>s+r.amount, 0);
   const totalVar = rows.filter(r=>r.isVar && r.att).reduce((s,r)=>s+r.amount, 0);
@@ -13831,7 +13835,7 @@ function PayrollTab({ vendors, setVendors, reqs, setReqs, attendance, setAttenda
   );
 }
 function PayrollRow({ row, month, onGenerate }){
-  const { v, isVar, att, noSalary, missingAttendance, amount, already, eligible } = row;
+  const { v, isVar, att, noSalary, missingAttendance, amount, already, eligible, synced, paidSynced } = row;
   return (
     <div style={{ background:SURFACE, borderRadius:20, padding:16, border:`1px solid ${SAND}`, boxShadow:SHADOW }}>
       <div style={{ display:"flex", justifyContent:"space-between", alignItems:"flex-start", gap:10 }}>
@@ -13846,7 +13850,12 @@ function PayrollRow({ row, month, onGenerate }){
         </div>
         <div style={{ textAlign:"right" }}>
           <div style={{ fontWeight:700, color:INK }}>{amount ? `₹${fmtINR(amount)}` : "—"}</div>
-          {already ? (
+          {synced && synced.length ? (
+            <div style={{ fontSize:11, color:GREEN, fontWeight:600, marginTop:6, lineHeight:1.4 }}>
+              Paid ₹{fmtINR(paidSynced)} · {synced.map(r => fmtDate(r.paymentDate)).join(", ")}
+              <div style={{ fontWeight:400, color:MUTED }}>from Payment to be done</div>
+            </div>
+          ) : already ? (
             <div style={{ fontSize:11, color:GREEN, fontWeight:600, marginTop:6 }}>Already raised · {already.refNo}</div>
           ) : (
             <button onClick={onGenerate} disabled={!eligible}
@@ -19711,6 +19720,31 @@ function daysInMonth(monthKey){
   return new Date(Number(m[1]), Number(m[2]), 0).getDate();
 }
 // Whole rupees - a payslip with paise looks like a mistake, not precision.
+// v6.81: salary payments synced from "Payment to be done" count in Payroll.
+// A payment is a salary when its category or sub-category says Salary; it is
+// for the month BEFORE its Payment Date (paid 5 Dec = November's salary), and
+// belongs to whichever employee ledger it resolves to (name, Sites, Covers).
+function isSalaryReq(r){ return /salar/i.test(String(r.category||"")) || /salar/i.test(String(r.subCategory||"")); }
+function salaryMonthFromPaymentDate(d){
+  const m = String(d||"").match(/^(\d{4})-(\d{2})/);
+  if (!m) return "";
+  let y = Number(m[1]), mo = Number(m[2]) - 1;
+  if (mo === 0) { y -= 1; mo = 12; }
+  return `${y}-${String(mo).padStart(2,"0")}`;
+}
+function syncedSalaryByEmployee(reqs, vendors, month){
+  const m = new Map();
+  (reqs||[]).forEach(r => {
+    if (r.salaryMonth || !r.paymentDate || !isSalaryReq(r)) return;   // app-generated ones carry salaryMonth already
+    if (salaryMonthFromPaymentDate(r.paymentDate) !== month) return;
+    const id = ledgerIdForReq(r, vendors);
+    if (!id) return;
+    if (!m.has(id)) m.set(id, []);
+    m.get(id).push(r);
+  });
+  return m;
+}
+
 function computeAttendancePay(salary, monthKey, daysPresent){
   const dim = daysInMonth(monthKey);
   if (!dim) return 0;
