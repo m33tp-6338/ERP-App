@@ -6,7 +6,7 @@
 <meta name="mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-<meta name="theme-color" content="#0B1220" />
+<meta name="theme-color" content="#0B0C0F" />
 <title>Business Ledger — Personal ERP</title>
 <!-- Installable offline app: manifest + icons -->
 <link rel="manifest" href="manifest.json">
@@ -22,14 +22,14 @@
 <script>
   // v6.80: apply Light / Dark before anything is drawn (no white flash)
   (function(){
-    function pref(){ try { return JSON.parse(localStorage.getItem("erp:theme")) || "system"; } catch(e){ return "system"; } }
+    function pref(){ try { return JSON.parse(localStorage.getItem("erp:theme")) || "dark"; } catch(e){ return "dark"; } }
     var mq = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
     window.__erpApplyTheme = function(choice){
       var c = choice || pref();
       var dark = c === "dark" || (c === "system" && mq && mq.matches);
       document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
       var m = document.querySelector('meta[name="theme-color"]');
-      if (m) m.setAttribute("content", dark ? "#06080E" : "#EDF0F7");
+      if (m) m.setAttribute("content", dark ? "#0B0C0F" : "#F2F1EF");
       return dark;
     };
     window.__erpApplyTheme();
@@ -45,16 +45,16 @@
      these variables; [data-theme="dark"] on <html> switches the whole set. */
   :root {
     color-scheme: light;
-    --bg: #EDF0F7;
-    --ink: #0B1220;
-    --ink-bg: #0B1220;
-    --muted: #5F6E85;
-    --accent: #4F46E5;
-    --accent-2: #7C6CF6;
+    --bg: #F2F1EF;
+    --ink: #121316;
+    --ink-bg: #1B1C21;
+    --muted: #6A6D76;
+    --accent: #E86A00;          /* McLaren papaya, a shade deeper so it reads on white */
+    --accent-2: #FF9A2E;
     --green: #0D9F7F;
     --red: #E14B54;
     --green-bg: #0D9F7F;
-    --accent-bg: #4F46E5;
+    --accent-bg: #FF8000;
     --red-bg: #E14B54;
     --sand: rgba(15,23,42,0.09);
     --cream: rgba(118,128,160,0.10);
@@ -63,12 +63,12 @@
     --glass-strong: rgba(255,255,255,0.80);
     --glass-border: rgba(255,255,255,0.75);
     --glass-edge: rgba(15,23,42,0.08);
-    --hero: linear-gradient(135deg, #0B1220 0%, #1E2A48 100%);
+    --hero: linear-gradient(140deg, #16171B 0%, #23252C 55%, #3A2410 100%);
     --shadow: 0 1px 0 rgba(255,255,255,0.65) inset, 0 1px 2px rgba(11,18,32,0.05), 0 10px 28px -14px rgba(11,18,32,0.20);
     --shadow-lg: 0 1px 0 rgba(255,255,255,0.7) inset, 0 2px 6px rgba(11,18,32,0.06), 0 24px 56px -22px rgba(11,18,32,0.32);
-    --blob-1: rgba(99,91,255,0.34);
-    --blob-2: rgba(32,201,151,0.26);
-    --blob-3: rgba(255,120,170,0.24);
+    --blob-1: rgba(255,128,0,0.26);
+    --blob-2: rgba(71,199,252,0.18);
+    --blob-3: rgba(255,170,90,0.20);
     --ease: cubic-bezier(.2,.8,.2,1);
     --spring: cubic-bezier(.34,1.56,.64,1);
     --x-3f6ca8: #3F6CA8;
@@ -78,7 +78,7 @@
     --x-e6f7f2: #E6F7F2;
     --x-e8f7f1: #E8F7F1;
     --x-e9edf4: #E9EDF4;
-    --x-eef0fe: #EEF0FE;
+    --x-eef0fe: #FFF0E2;
     --x-f0e4be: #F0E4BE;
     --x-f1c9c4: #F1C9C4;
     --x-f1f4f9: #F1F4F9;
@@ -94,30 +94,30 @@
   }
   [data-theme="dark"] {
     color-scheme: dark;
-    --bg: #06080E;
-    --ink: #EEF2FA;
-    --ink-bg: #2E3754;
-    --muted: #97A3BA;
-    --accent: #7A72FF;
-    --accent-2: #A08CFF;
+    --bg: #0B0C0F;              /* anthracite */
+    --ink: #F3F3F5;
+    --ink-bg: #2C2E36;
+    --muted: #9A9CA6;
+    --accent: #FF8000;          /* McLaren papaya */
+    --accent-2: #FFA640;
     --green: #2BD4A8;
     --red: #FF6B73;
     --green-bg: #0F8F6E;
-    --accent-bg: #5A50F2;
+    --accent-bg: #F07400;
     --red-bg: #D23D47;
     --sand: rgba(255,255,255,0.10);
     --cream: rgba(255,255,255,0.06);
-    --surface: rgba(30,36,54,0.66);
-    --glass: rgba(24,29,44,0.58);
-    --glass-strong: rgba(22,27,41,0.82);
+    --surface: rgba(34,35,41,0.62);
+    --glass: rgba(26,27,32,0.60);
+    --glass-strong: rgba(22,23,28,0.84);
     --glass-border: rgba(255,255,255,0.10);
     --glass-edge: rgba(255,255,255,0.06);
-    --hero: linear-gradient(135deg, #1A2140 0%, #2A2F63 100%);
+    --hero: linear-gradient(140deg, #1C1D22 0%, #26272E 50%, #4A2508 100%);
     --shadow: 0 1px 0 rgba(255,255,255,0.06) inset, 0 12px 30px -16px rgba(0,0,0,0.7);
     --shadow-lg: 0 1px 0 rgba(255,255,255,0.08) inset, 0 28px 60px -24px rgba(0,0,0,0.85);
-    --blob-1: rgba(110,96,255,0.30);
-    --blob-2: rgba(20,190,150,0.16);
-    --blob-3: rgba(255,80,160,0.12);
+    --blob-1: rgba(255,128,0,0.26);
+    --blob-2: rgba(71,199,252,0.10);
+    --blob-3: rgba(255,90,0,0.14);
     --x-3f6ca8: #86AEEB;
     --x-b3372c: #FF8A8F;
     --x-c7d0de: rgba(255,255,255,0.20);
@@ -125,7 +125,7 @@
     --x-e6f7f2: rgba(43,212,168,0.14);
     --x-e8f7f1: rgba(43,212,168,0.14);
     --x-e9edf4: rgba(255,255,255,0.06);
-    --x-eef0fe: rgba(124,116,255,0.17);
+    --x-eef0fe: rgba(255,128,0,0.16);
     --x-f0e4be: rgba(255,200,100,0.25);
     --x-f1c9c4: rgba(255,107,115,0.32);
     --x-f1f4f9: rgba(255,255,255,0.06);
@@ -278,7 +278,8 @@ const GOOGLE_DRIVE_APP_ID = "60621934527";
 
 /* Newest first. Add a block each time something changes. */
 const CHANGELOG = [
-  { v:"6.80", date:"2026-12-14", title:"New look: glass design with Light and Dark mode, and smooth animations", items:[
+  { v:"6.80", date:"2026-12-14", title:"New look: McLaren papaya on anthracite - glass design, Dark and Light mode, smooth animations", items:[
+    "New colours: McLaren papaya orange on a dark anthracite background. The app now opens in Dark by default - Light (papaya on warm white) and System are in Settings → Appearance.",
     "A new glass design: a frosted top bar and a floating frosted tab bar over a soft colour glow, with translucent cards. The side menu and every pop-up sheet are frosted glass too.",
     "Light and Dark mode. Settings → Appearance: System (follows your phone), Light or Dark - or tap the moon / sun at the top to switch instantly. The new colours sweep in as a circle from where you tapped.",
     "Smooth, springy animations: each screen fades and rises in when you change tabs, its cards appear one after another, the tab bar's highlight glides to the tab you pick, pop-up sheets spring up from the bottom, the side menu slides in, buttons sink slightly when pressed and spring back, and messages pop up from the bottom.",
@@ -2822,7 +2823,7 @@ function BigButton({ icon, label, onClick, tone="amber", full, disabled }) {
     : tone==="red"   ? "linear-gradient(135deg, #E14B54 0%, #F0706F 100%)"
     : GRAD_INK;
   const glow = disabled ? "none"
-    : tone==="amber" ? "0 8px 20px -8px rgba(79,70,229,0.55)"
+    : tone==="amber" ? "0 8px 20px -8px color-mix(in srgb, var(--accent) 55%, transparent)"
     : tone==="green" ? "0 8px 20px -8px rgba(13,159,127,0.5)"
     : tone==="red"   ? "0 8px 20px -8px rgba(225,75,84,0.45)"
     : "0 8px 20px -10px rgba(11,18,32,0.5)";
@@ -3213,7 +3214,7 @@ function setTheme(choice, ev){
   }).catch(()=>{});
 }
 function currentTheme(){
-  try { return JSON.parse(localStorage.getItem("erp:theme")) || "system"; } catch(e){ return "system"; }
+  try { return JSON.parse(localStorage.getItem("erp:theme")) || "dark"; } catch(e){ return "dark"; }
 }
 
 function SelectAllBar({ count, total, onToggleAll, hint }){
@@ -6907,7 +6908,7 @@ function Dashboard({ vendors, reqs, setReqs, recurring, setRecurring, expenses, 
             style={{ background: t.tone===AMBER_BG ? GRAD : t.tone===GREEN_BG ? "linear-gradient(135deg,#0D9F7F,#17B891)" : SURFACE,
               color: t.tone===INK ? INK : "#fff",
               border: t.tone===INK_BG ? `1px solid ${SAND}` : "none",
-              boxShadow: t.tone===INK_BG ? SHADOW : "0 6px 16px -8px rgba(79,70,229,0.5)",
+              boxShadow: t.tone===INK_BG ? SHADOW : "0 6px 16px -8px color-mix(in srgb, var(--accent) 50%, transparent)",
               borderRadius:16, padding:"16px 6px", fontSize:12.5, fontWeight:700, cursor:"pointer", lineHeight:1.3 }}>
             {t.label}
           </button>
@@ -18904,7 +18905,7 @@ function ImportTab({ focusKind, clearFocus, presetCardId, vendors, setVendors, r
       <div style={{ display:"flex", flexDirection:"column", gap:10 }}>
         <label style={{ display:"block" }}>
           <span style={{ display:"block", borderRadius:16, padding:"16px 20px", fontSize:16, fontWeight:650, textAlign:"center",
-            background:GRAD, color:"#fff", cursor:"pointer", boxShadow:"0 8px 20px -8px rgba(79,70,229,0.55)" }}>
+            background:GRAD, color:"#fff", cursor:"pointer", boxShadow:"0 8px 20px -8px color-mix(in srgb, var(--accent) 55%, transparent)" }}>
             Choose your Excel file
           </span>
           <input type="file" accept=".xlsx,.xls,.xlsb,.csv" style={{ display:"none" }}
