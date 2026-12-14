@@ -250,7 +250,7 @@
 <script type="text/babel" data-presets="react">
 const { useState, useEffect, useCallback, useMemo } = React;
 
-const APP_VERSION = "6.82";
+const APP_VERSION = "6.83";
 
 /* ---------- Google Drive backup ----------
    Paste your own OAuth Client ID below (from Google Cloud Console — see README.md,
@@ -278,6 +278,11 @@ const GOOGLE_DRIVE_APP_ID = "60621934527";
 
 /* Newest first. Add a block each time something changes. */
 const CHANGELOG = [
+  { v:"6.83", date:"2026-12-14", title:"Smoother sync, safer backup, one-tap partner repayment", items:[
+    "Sheets sync: when the background sync finds only new rows (up to 50), they're added straight away - no Review & import tap. Changed, removed or unreadable rows still wait for review. Switch it off on the Sync from Google Sheets screen.",
+    "Drive backup: once a day, and whenever the records suddenly drop by 30% or more, a dated copy 'ERP-Data backup <date>.json' is kept in the backup folder (last 30 kept, older ones go to Drive's Trash). A bad import or a wiped phone can no longer overwrite your only backup.",
+    "The app asks the browser to keep its data even when the phone runs low on space.",
+    "Dashboard → Owed to partners: everything still owed to each partner - unclaimed expenses plus payments they funded - with one Settle button that raises a single Pending repayment. Each item gets locked to it, so nothing can be repaid twice or counted twice in site totals."]},
   { v:"6.82", date:"2026-12-14", title:"Payroll reads salary sheets and makes the payment Excel", items:[
     "Payroll → Salary sheets: upload each site's salary sheet (PDF saved from Excel, or the Excel). The app reads site, month, every person's net payable, advance and travelling, and checks the total against the sheet's own Total.",
     "People are matched to their Employee ledger by HR No. (= Emp code) or name, so the export carries their bank account and IFSC.",
@@ -2379,6 +2384,13 @@ function collectAllData(){
     lists: loadKey("erp:lists", DEFAULT_LISTS),
   };
 }
+// v6.83: ask the browser to keep this app's data even when the phone is low
+// on space (otherwise it may clear "unimportant" site data on its own).
+try {
+  if (navigator.storage && navigator.storage.persisted) {
+    navigator.storage.persisted().then(ok => { if (!ok && navigator.storage.persist) navigator.storage.persist(); }).catch(()=>{});
+  }
+} catch (_) {}
 function buildBackupPayload(){
   const d = collectAllData();
   return {
@@ -4089,6 +4101,34 @@ function ERPApp(){
         fileId = j.id;
         setDriveFileId(fileId); saveKey("erp:driveFileId", fileId);
       } else {
+        // v6.83: before the first save of each day - and before any save
+        // where the records suddenly drop by 30% or more (a wiped browser, a
+        // bad import) - Drive copies the CURRENT backup file to
+        // "ERP-Data backup <date>.json". The last 30 copies are kept, older
+        // ones go to Drive's Trash. A copy that fails never stops the backup.
+        try {
+          const day = todayStr();
+          const cnt = c => c ? (c.vendors||0) + (c.requisitions||0) + (c.recurring||0) + (c.expenses||0) : 0;
+          const prevCounts = loadKey("erp:lastBackupCounts", null);
+          const bigDrop = !!prevCounts && cnt(prevCounts) >= 20 && cnt(payload.counts) < cnt(prevCounts) * 0.7;
+          if (loadKey("erp:lastSnapshotDay", "") !== day || bigDrop) {
+            const meta = { name: `ERP-Data backup ${day}${bigDrop ? " before records dropped" : ""}.json` };
+            if (folderId) meta.parents = [folderId];
+            await driveApiFetch(`https://www.googleapis.com/drive/v3/files/${fileId}/copy?fields=id&supportsAllDrives=true`,
+              token, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(meta) });
+            saveKey("erp:lastSnapshotDay", day);
+            try {
+              const q = encodeURIComponent("name contains 'ERP-Data backup ' and trashed = false");
+              const lr = await driveApiFetch(`https://www.googleapis.com/drive/v3/files?q=${q}&orderBy=createdTime desc&pageSize=200&fields=files(id,name,createdTime)`, token, {});
+              const lj = await lr.json();
+              const old = ((lj && lj.files) || []).filter(f => /^ERP-Data backup /.test(f.name || "")).slice(30);
+              for (const f of old) {
+                await driveApiFetch(`https://www.googleapis.com/drive/v3/files/${f.id}`, token,
+                  { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ trashed: true }) });
+              }
+            } catch (_) { /* tidy-up only */ }
+          }
+        } catch (_) { /* a missing copy never blocks the backup itself */ }
         try {
           await driveApiFetch(
             `https://www.googleapis.com/upload/drive/v3/files/${fileId}?uploadType=media`,
@@ -4102,6 +4142,8 @@ function ERPApp(){
           throw e;
         }
       }
+
+      saveKey("erp:lastBackupCounts", payload.counts);
 
       // Also keep an auto-updating Excel copy of the Payment List (the
       // Payment Register's Paid list, all-time) in the same Drive folder —
@@ -4814,7 +4856,7 @@ function ERPApp(){
         || (entry.newMasterEntries && entry.newMasterEntries.length > 0) || (entry.masterAccountFlags && entry.masterAccountFlags.length > 0)
         || (entry.ledgerBankFills && entry.ledgerBankFills.length > 0);
       if (silent && !hasSomethingToReview) return;
-      setSheetPreviewQueue(q => [...q.filter(p => p.kind !== kind), entry]);
+      setSheetPreviewQueue(q => [...q.filter(p => p.kind !== kind), { ...entry, auto: !!silent }]);
     }
 
     // The three Diesel Log kinds read raw column names straight off the row
@@ -6295,6 +6337,26 @@ function ERPApp(){
   // kind exactly like "Sync all ... sources" does. Only ever surfaces
   // anything via SyncReadyBanner/the queued preview when there's actually
   // something worth reviewing — see the "silent" handling in buildPreview.
+  // v6.83: an automatic (background) sync that found ONLY brand-new rows -
+  // nothing changed, nothing to remove, no new ledgers, no unreadable rows,
+  // 50 rows or fewer - is imported straight away instead of waiting for the
+  // Review & import tap. Anything else still waits for review, exactly as
+  // before. Never runs while the Sheets screen is open, never on a manual
+  // "Sync now" (only previews marked auto), and can be turned off there.
+  const autoImportDoneRef = React.useRef(null);
+  useEffect(() => {
+    if (settings && settings.autoImportNew === false) return;
+    const pv = sheetPreviewQueue[0];
+    if (!pv || !pv.auto || tab === "sheets" || sheetSkip.size) return;
+    const none = a => !a || !a.length;
+    const safe = pv.toAdd && pv.toAdd.length > 0 && pv.toAdd.length <= 50
+      && none(pv.toUpdate) && none(pv.toRemove) && none(pv.newMasterEntries) && none(pv.masterAccountFlags)
+      && none(pv.ledgerBankFills) && none(pv.errors) && none(pv.failures) && none(pv.missing);
+    if (!safe || autoImportDoneRef.current === pv) return;
+    autoImportDoneRef.current = pv;
+    applyPreview();
+  }, [sheetPreviewQueue, sheetSkip, tab, settings, applyPreview]);
+
   const runAutoSheetSync = useCallback(async () => {
     if (!driveConnected || sheetSyncBusy) return;
     const ready = sheets.filter(sh => sh.fileId);
@@ -6559,7 +6621,7 @@ function ERPApp(){
       <main style={{ flex:1, maxWidth:720, width:"100%", margin:"0 auto", padding:"16px 16px 120px" }}>
         {/* v6.80: each screen glides in when the tab changes */}
         <div key={tab} className="erp-page">
-        {tab==="dashboard" && <Dashboard vendors={vendors} reqs={reqs} setReqs={setReqs} recurring={recurring} setRecurring={setRecurring} expenses={expenses} cashTxns={cashTxns} goTo={navigate} showToast={showToast} sync={syncProps} />}
+        {tab==="dashboard" && <Dashboard vendors={vendors} reqs={reqs} setReqs={setReqs} recurring={recurring} setRecurring={setRecurring} expenses={expenses} setExpenses={setExpenses} cashTxns={cashTxns} goTo={navigate} showToast={showToast} sync={syncProps} />}
         {tab==="vendors" && <VendorsTab vendors={vendors} setVendors={setVendors} reqs={reqs} setReqs={setReqs} nameAliases={nameAliases} setNameAliases={setNameAliases} lists={lists} setLists={setLists} showToast={showToast} goTo={navigate} openImport={openImport}
           sheets={sheets} syncSheets={syncSheets} sheetSyncBusy={sheetSyncBusy} />}
         {tab==="requisition" && <RequisitionForm vendors={vendors} setVendors={setVendors} reqs={reqs} setReqs={setReqs} expenses={expenses} setExpenses={setExpenses} lists={lists} setLists={setLists} goTo={navigate} openImport={openImport} showToast={showToast} recurring={recurring} setRecurring={setRecurring} />}
@@ -6593,7 +6655,7 @@ function ERPApp(){
         {tab==="payroll" && <PayrollTab vendors={vendors} setVendors={setVendors} reqs={reqs} setReqs={setReqs} nameAliases={nameAliases} attendance={attendance} setAttendance={setAttendance} lists={lists} setLists={setLists} showToast={showToast} goTo={navigate} openImport={openImport} />}
         {tab==="statement" && <MonthlyStatementTab reqs={reqs} expenses={expenses} cashTxns={cashTxns} cards={cards} recurring={recurring} showToast={showToast} goTo={navigate} />}
         {tab==="sitesummary" && <SiteSummaryTab reqs={reqs} expenses={expenses} cashTxns={cashTxns} cards={cards} diesel={diesel} utilities={utilities} machines={machines} vendors={vendors} showToast={showToast} goTo={navigate} />}
-        {tab==="sheets" && <SheetSyncTab sheets={sheets} setSheets={setSheets} reqs={reqs} setReqs={setReqs} vendors={vendors} setVendors={setVendors} lists={lists} setLists={setLists} showToast={showToast} goTo={navigate} expenses={expenses} setExpenses={setExpenses} recurring={recurring} setRecurring={setRecurring} sync={syncProps} busy={sheetSyncBusy} previewQueue={sheetPreviewQueue} syncSheets={syncSheets} testConnection={testConnection} applyPreview={applyPreview} dismissPreview={()=>setSheetPreviewQueue(q=>q.slice(1))} pushAllEligiblePaidToMaster={pushAllEligiblePaidToMaster} masterPushBusy={masterPushBusy} isMasterEligible={isMasterEligible} skip={sheetSkip} setSkip={setSheetSkip} nameAliases={nameAliases} setNameAliases={setNameAliases} cards={cards} />}
+        {tab==="sheets" && <SheetSyncTab settings={settings} setSettings={setSettings} sheets={sheets} setSheets={setSheets} reqs={reqs} setReqs={setReqs} vendors={vendors} setVendors={setVendors} lists={lists} setLists={setLists} showToast={showToast} goTo={navigate} expenses={expenses} setExpenses={setExpenses} recurring={recurring} setRecurring={setRecurring} sync={syncProps} busy={sheetSyncBusy} previewQueue={sheetPreviewQueue} syncSheets={syncSheets} testConnection={testConnection} applyPreview={applyPreview} dismissPreview={()=>setSheetPreviewQueue(q=>q.slice(1))} pushAllEligiblePaidToMaster={pushAllEligiblePaidToMaster} masterPushBusy={masterPushBusy} isMasterEligible={isMasterEligible} skip={sheetSkip} setSkip={setSheetSkip} nameAliases={nameAliases} setNameAliases={setNameAliases} cards={cards} />}
         {tab==="expenses" && <ExpensesTab expenses={expenses} setExpenses={setExpenses} reqs={reqs} setReqs={setReqs} lists={lists} setLists={setLists} showToast={showToast} goTo={navigate} openImport={openImport} />}
         {tab==="receivables" && <ReceivablesTab reqs={reqs} setReqs={setReqs} showToast={showToast} goTo={navigate} />}
         {tab==="payments" && <PaymentRegisterTab reqs={reqs} setReqs={setReqs} vendors={vendors} expenses={expenses} setExpenses={setExpenses} cashTxns={cashTxns} cards={cards} lists={lists} setLists={setLists} showToast={showToast} goTo={navigate} sync={syncProps} recurring={recurring} setRecurring={setRecurring} />}
@@ -6673,7 +6735,99 @@ function ERPApp(){
 }
 
 /* ================= DASHBOARD ================= */
-function Dashboard({ vendors, reqs, setReqs, recurring, setRecurring, expenses, cashTxns, goTo, showToast, sync }){
+// v6.83: one place, one tap, to repay a partner. Adds up everything still
+// owed to each person: expenses they paid that aren't claimed yet (Expenses)
+// AND paid payments they funded that aren't repaid yet (Payment Register).
+// "Settle" raises ONE Pending repayment covering both, using the exact same
+// links the two older Settle up buttons use (claimId on the expenses,
+// partnerSettledById on the payments, isReimbursement on the repayment), so
+// nothing can be claimed twice and site totals don't count it twice.
+function PartnerDuesCard({ reqs, setReqs, expenses, setExpenses, showToast, goTo }){
+  const [settling, setSettling] = useState(null);
+  const dues = useMemo(() => {
+    const map = {};
+    const add = (who, kind, row, amt) => {
+      const w = String(who || "").trim();
+      if (!w || w.toLowerCase() === "company" || w.toLowerCase() === "unassigned" || !(amt > 0)) return;
+      const k = w.toLowerCase();
+      const m = map[k] = map[k] || { who: w, exp: [], pay: [], expTotal: 0, payTotal: 0 };
+      if (kind === "exp") { m.exp.push(row); m.expTotal += amt; } else { m.pay.push(row); m.payTotal += amt; }
+    };
+    (expenses || []).forEach(e => { if (!expenseSettled(e)) add(e.paidBy, "exp", e, Number(e.amount) || 0); });
+    (reqs || []).forEach(r => { if (isPartnerOwed(r)) add(r.paidBy, "pay", r, reqAmt(r)); });
+    return Object.values(map).map(m => ({ ...m, total: m.expTotal + m.payTotal })).sort((a, b) => b.total - a.total);
+  }, [reqs, expenses]);
+  if (!dues.length) return null;
+  const grand = dues.reduce((a, m) => a + m.total, 0);
+
+  function applySettle(iso){
+    const m = dues.find(x => x.who === settling);
+    setSettling(null);
+    if (!m) return;
+    const id = uid();
+    const ref = nextRefNo(reqs, iso);
+    const claimId = m.exp.length ? uid() : "";
+    const parts = [];
+    if (m.exp.length) parts.push(`${m.exp.length} expense(s) ₹${fmtINR(m.expTotal)}`);
+    if (m.pay.length) parts.push(`${m.pay.length} payment(s) they funded ₹${fmtINR(m.payTotal)}: ${m.pay.map(r => r.refNo || "no ref").join(", ")}`);
+    const repay = {
+      ...emptyReq, id, refNo: ref, date: iso,
+      site: REIMB_SITE, category: REIMB_CATEGORY, subCategory: REIMB_CATEGORY,
+      name: m.who, amount: Math.round(m.total * 100) / 100,
+      description: `Repaying ${m.who} - ${parts.join(" + ")}`,
+      paymentStatus: "Pending", paidBy: "Company",
+      isReimbursement: true, claimId, exported: false, createdAt: Date.now(),
+    };
+    const payIds = new Set(m.pay.map(r => r.id));
+    const expIds = new Set(m.exp.map(e => e.id));
+    setReqs([...reqs, repay].map(r => payIds.has(r.id) ? { ...r, partnerSettledById: id, partnerSettledRef: ref } : r));
+    if (expIds.size) setExpenses((expenses || []).map(e => expIds.has(e.id) ? { ...e, claimId, claimRef: ref, settledTo: e.settledTo || m.who } : e));
+    showToast(`${ref} raised for ₹${fmtINR(repay.amount)} - mark it Paid once ${m.who} is repaid`);
+  }
+
+  const cur = dues.find(x => x.who === settling);
+  return (
+    <div style={{ background:SURFACE, borderRadius:20, padding:16, marginBottom:14, border:`1px solid ${SAND}`, boxShadow:SHADOW }}>
+      <div style={{ display:"flex", justifyContent:"space-between", alignItems:"baseline", gap:10 }}>
+        <div style={{ fontWeight:700, fontSize:15, color:INK }}>Owed to partners</div>
+        <div className="num" style={{ fontWeight:800, fontSize:16, color:INK }}>₹{fmtINR(grand)}</div>
+      </div>
+      <div style={{ fontSize:12, color:MUTED, marginTop:2 }}>Spent from their own pocket and not repaid yet</div>
+      {dues.map(m => (
+        <div key={m.who} style={{ display:"flex", alignItems:"center", justifyContent:"space-between", gap:10, padding:"10px 0", borderTop:`1px solid ${SAND}`, marginTop:8 }}>
+          <div style={{ minWidth:0 }}>
+            <div style={{ fontWeight:600, fontSize:14, color:INK }}>{m.who}</div>
+            <div style={{ fontSize:11.5, color:MUTED, marginTop:1 }}>
+              {[m.exp.length ? `${m.exp.length} expense(s) ₹${fmtINR(m.expTotal)}` : "", m.pay.length ? `${m.pay.length} payment(s) ₹${fmtINR(m.payTotal)}` : ""].filter(Boolean).join(" + ")}
+            </div>
+          </div>
+          <div style={{ display:"flex", alignItems:"center", gap:10, flexShrink:0 }}>
+            <span className="num" style={{ fontWeight:700, fontSize:14, color:INK }}>₹{fmtINR(m.total)}</span>
+            <button onClick={() => setSettling(m.who)}
+              style={{ fontSize:12.5, fontWeight:700, padding:"8px 12px", borderRadius:10, background:INK_BG, color:"#fff", border:"none", cursor:"pointer" }}>
+              Settle
+            </button>
+          </div>
+        </div>
+      ))}
+      {cur && ReactDOM.createPortal(
+        <DatePickModal
+          title={`Repay ${cur.who} ₹${fmtINR(cur.total)}`}
+          subtitle="Adds one Pending payment to Payment to be done. Mark it Paid once the money has actually gone to them."
+          label="Date"
+          initial={todayStr()}
+          confirmLabel="Raise repayment"
+          extra={<div style={{ fontSize:12, color:MUTED, lineHeight:1.5, marginTop:6 }}>
+            These {cur.exp.length + cur.pay.length} item(s) get locked to this one repayment, so they can never be repaid twice.</div>}
+          onCancel={() => setSettling(null)}
+          onConfirm={applySettle}
+        />, document.body
+      )}
+    </div>
+  );
+}
+
+function Dashboard({ vendors, reqs, setReqs, recurring, setRecurring, expenses, setExpenses, cashTxns, goTo, showToast, sync }){
   const [trueCost, setTrueCost] = useState(false);
   // v6.53: lets the figure be blurred out before handing the phone to someone
   // else, or turning the screen toward a meeting. Deliberately a plain
@@ -6801,6 +6955,7 @@ function Dashboard({ vendors, reqs, setReqs, recurring, setRecurring, expenses, 
     <div>
       <BackupBanner sync={sync} goToSettings={()=>goTo("settings")} />
       <SyncReadyBanner sync={sync} goToSync={()=>goTo("sheets")} />
+      <PartnerDuesCard reqs={reqs} setReqs={setReqs} expenses={expenses} setExpenses={setExpenses} showToast={showToast} goTo={goTo} />
 
       {vendors.length === 0 && reqs.length === 0 && (
         <div style={{ background:SURFACE, borderRadius:20, padding:20, marginBottom:14, border:`1.5px solid ${AMBER}`, boxShadow:SHADOW }}>
@@ -14666,7 +14821,7 @@ function SiteSummaryTab({ reqs, expenses, cashTxns, cards, diesel, utilities, ma
 
 const FREQUENCIES = ["Monthly","Quarterly","Half-Yearly","Yearly","One-time"];
 
-function SheetSyncTab({ sheets, setSheets, reqs, setReqs, vendors, setVendors, lists, setLists, showToast, goTo,
+function SheetSyncTab({ settings, setSettings, sheets, setSheets, reqs, setReqs, vendors, setVendors, lists, setLists, showToast, goTo,
   expenses, setExpenses, recurring, setRecurring, sync, busy, previewQueue, syncSheets, testConnection, applyPreview, dismissPreview,
   pushAllEligiblePaidToMaster, masterPushBusy, isMasterEligible, skip, setSkip, nameAliases, setNameAliases, cards }){
   // v6.34: name-mismatch review — scans a Master source's live names against
@@ -15339,6 +15494,18 @@ function SheetSyncTab({ sheets, setSheets, reqs, setReqs, vendors, setVendors, l
           Reading {busy}…
         </div>
       )}
+
+      <label style={{ display:"flex", alignItems:"flex-start", gap:10, background:SURFACE, borderRadius:16, padding:14, marginBottom:14, border:`1px solid ${SAND}`, cursor:"pointer" }}>
+        <input type="checkbox" checked={!(settings && settings.autoImportNew === false)}
+          onChange={e => setSettings({ ...(settings||{}), autoImportNew: e.target.checked })}
+          style={{ width:20, height:20, marginTop:1, accentColor:"var(--accent)", flexShrink:0 }} />
+        <span>
+          <span style={{ display:"block", fontWeight:700, fontSize:14, color:INK }}>Bring in new rows automatically</span>
+          <span style={{ display:"block", fontSize:12.5, color:MUTED, marginTop:2, lineHeight:1.5 }}>
+            When the background sync finds only new rows (up to 50), they're added without the review step. Changed, removed or unreadable rows always wait for you here.
+          </span>
+        </span>
+      </label>
 
       {!driveConnected && (
         <div style={{ background:SURFACE, borderRadius:16, padding:16, marginBottom:14, border:`2px solid ${SAND}` }}>
