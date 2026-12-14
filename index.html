@@ -250,7 +250,7 @@
 <script type="text/babel" data-presets="react">
 const { useState, useEffect, useCallback, useMemo } = React;
 
-const APP_VERSION = "6.80";
+const APP_VERSION = "6.81";
 
 /* ---------- Google Drive backup ----------
    Paste your own OAuth Client ID below (from Google Cloud Console — see README.md,
@@ -278,6 +278,9 @@ const GOOGLE_DRIVE_APP_ID = "60621934527";
 
 /* Newest first. Add a block each time something changes. */
 const CHANGELOG = [
+  { v:"6.81", date:"2026-12-14", title:"Ledgers show the Payment Date", items:[
+    "Tapping a ledger now shows each entry's Payment Date instead of the requisition's first-column date, and lists them newest payment first. An entry not paid yet shows \"Raised <date> · not paid yet\".",
+  ]},
   { v:"6.80", date:"2026-12-14", title:"New look: McLaren papaya on anthracite - glass design, Dark and Light mode, smooth animations", items:[
     "New colours: McLaren papaya orange on a dark anthracite background. The app now opens in Dark by default - Light (papaya on warm white) and System are in Settings → Appearance.",
     "A new glass design: a frosted top bar and a floating frosted tab bar over a soft colour glow, with translucent cards. The side menu and every pop-up sheet are frosted glass too.",
@@ -7625,8 +7628,11 @@ function VendorForm({ vendor, lists, setLists, onCancel, onSave }){
 /* ---------- Vendor Ledger (sub-page) ---------- */
 function VendorLedger({ vendor, reqs, setReqs, vendors, setVendors, showToast, onBack, onEdit, onDelete }){
   const rows = useMemo(() => {
+    // v6.81: newest payment first, by the date each row shows (Payment Date,
+    // or the raised date for one not paid yet); entry order breaks ties.
+    const shownDate = r => String(r.paymentDate || r.date || "");
     return [...(ledgerReqs(vendor, reqs, vendors) || reqs.filter(r => reqInLedger(r, vendor, vendors)))]
-      .sort((a,b) => b.createdAt - a.createdAt);
+      .sort((a,b) => shownDate(b).localeCompare(shownDate(a)) || (b.createdAt - a.createdAt));
   }, [reqs, vendor, vendors]);
 
   // v6.68: flag an exact duplicate (same Date+Site+Amount) sitting twice
@@ -8083,7 +8089,7 @@ function VendorLedger({ vendor, reqs, setReqs, vendors, setVendors, showToast, o
                 {canReassign && <SelectCheck on={selected.has(r.id)} onToggle={()=>toggleSel(r.id)} />}
                 <div style={{ flex:1, minWidth:0 }}>
                   <div style={{ display:"flex", justifyContent:"space-between" }}>
-                    <div style={{ fontSize:12, color:MUTED }}>{fmtDate(r.date)} · {r.site}</div>
+                    <div style={{ fontSize:12, color:MUTED }}>{r.paymentDate ? fmtDate(r.paymentDate) : `Raised ${fmtDate(r.date)} · not paid yet`} · {r.site}</div>
                     <div style={{ fontWeight:700, color:INK }}>₹{fmtINR(reqAmt(r))}</div>
                   </div>
                   {isDup && (
