@@ -2,7 +2,7 @@
 //
 // Bump CACHE_NAME any time you replace index.html (or any vendored file)
 // so returning users get the new version instead of a stale cached copy.
-const CACHE_NAME = "erp-ledger-cache-v81";
+const CACHE_NAME = "erp-ledger-cache-v82";
 
 const PRECACHE_URLS = [
   "./",
@@ -12,6 +12,8 @@ const PRECACHE_URLS = [
   "./vendor/react-dom.production.min.js",
   "./vendor/babel.min.js",
   "./vendor/xlsx.full.min.js",
+  "./vendor/pdf.min.js",          // v6.82: salary sheet PDFs (loaded only when one is opened)
+  "./vendor/pdf.worker.min.js",
   "./icons/icon-192.png",
   "./icons/icon-512.png",
   "./icons/icon-maskable-192.png",

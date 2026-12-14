@@ -250,7 +250,7 @@
 <script type="text/babel" data-presets="react">
 const { useState, useEffect, useCallback, useMemo } = React;
 
-const APP_VERSION = "6.81";
+const APP_VERSION = "6.82";
 
 /* ---------- Google Drive backup ----------
    Paste your own OAuth Client ID below (from Google Cloud Console — see README.md,
@@ -278,6 +278,11 @@ const GOOGLE_DRIVE_APP_ID = "60621934527";
 
 /* Newest first. Add a block each time something changes. */
 const CHANGELOG = [
+  { v:"6.82", date:"2026-12-14", title:"Payroll reads salary sheets and makes the payment Excel", items:[
+    "Payroll → Salary sheets: upload each site's salary sheet (PDF saved from Excel, or the Excel). The app reads site, month, every person's net payable, advance and travelling, and checks the total against the sheet's own Total.",
+    "People are matched to their Employee ledger by HR No. (= Emp code) or name, so the export carries their bank account and IFSC.",
+    "Export gives the Salary sheet layout: DATE (1st of next month), Site, Category, Sub-Category, NAME, Paid By, AMOUNT, Amount After TDS, DESCRIPTION, PYMT STATUS, A/C NO., IFSC CODE, with On roll / Off roll / Total lines.",
+    "A scanned (photo) PDF can't be read - the app says so and asks for the Excel-saved PDF instead."]},
   { v:"6.81", date:"2026-12-14", title:"Ledgers show the Payment Date; Payroll picks up salaries paid from Payment to be done", items:[
     "Payroll: a payment whose category or sub-category says Salary and has a Payment Date now shows on that employee's Payroll row as \"Paid Rs X · date · from Payment to be done\" - for the month BEFORE the payment date (paid 5 December = November's salary). It's matched to the employee by name, Sites and Covers, and the Generate button is hidden so the salary isn't raised twice.",
     "Tapping a ledger now shows each entry's Payment Date instead of the requisition's first-column date, and lists them newest payment first. An entry not paid yet shows \"Raised <date> · not paid yet\".",
@@ -6585,7 +6590,7 @@ function ERPApp(){
           sheets={sheets} syncSheets={syncSheets} sheetSyncBusy={sheetSyncBusy} />}
         {tab==="employees" && <EmployeesTab vendors={vendors} setVendors={setVendors} reqs={reqs} setReqs={setReqs} nameAliases={nameAliases} setNameAliases={setNameAliases} lists={lists} setLists={setLists} showToast={showToast} goTo={navigate} openImport={openImport}
           sheets={sheets} syncSheets={syncSheets} sheetSyncBusy={sheetSyncBusy} />}
-        {tab==="payroll" && <PayrollTab vendors={vendors} setVendors={setVendors} reqs={reqs} setReqs={setReqs} attendance={attendance} setAttendance={setAttendance} lists={lists} setLists={setLists} showToast={showToast} goTo={navigate} openImport={openImport} />}
+        {tab==="payroll" && <PayrollTab vendors={vendors} setVendors={setVendors} reqs={reqs} setReqs={setReqs} nameAliases={nameAliases} attendance={attendance} setAttendance={setAttendance} lists={lists} setLists={setLists} showToast={showToast} goTo={navigate} openImport={openImport} />}
         {tab==="statement" && <MonthlyStatementTab reqs={reqs} expenses={expenses} cashTxns={cashTxns} cards={cards} recurring={recurring} showToast={showToast} goTo={navigate} />}
         {tab==="sitesummary" && <SiteSummaryTab reqs={reqs} expenses={expenses} cashTxns={cashTxns} cards={cards} diesel={diesel} utilities={utilities} machines={machines} vendors={vendors} showToast={showToast} goTo={navigate} />}
         {tab==="sheets" && <SheetSyncTab sheets={sheets} setSheets={setSheets} reqs={reqs} setReqs={setReqs} vendors={vendors} setVendors={setVendors} lists={lists} setLists={setLists} showToast={showToast} goTo={navigate} expenses={expenses} setExpenses={setExpenses} recurring={recurring} setRecurring={setRecurring} sync={syncProps} busy={sheetSyncBusy} previewQueue={sheetPreviewQueue} syncSheets={syncSheets} testConnection={testConnection} applyPreview={applyPreview} dismissPreview={()=>setSheetPreviewQueue(q=>q.slice(1))} pushAllEligiblePaidToMaster={pushAllEligiblePaidToMaster} masterPushBusy={masterPushBusy} isMasterEligible={isMasterEligible} skip={sheetSkip} setSkip={setSheetSkip} nameAliases={nameAliases} setNameAliases={setNameAliases} cards={cards} />}
@@ -13661,7 +13666,7 @@ function EmployeesTab({ vendors, setVendors, reqs, setReqs, nameAliases, setName
 }
 
 /* ================= PAYROLL ================= */
-function PayrollTab({ vendors, setVendors, reqs, setReqs, attendance, setAttendance, lists, setLists, showToast, goTo, openImport }){
+function PayrollTab({ vendors, setVendors, reqs, setReqs, nameAliases, attendance, setAttendance, lists, setLists, showToast, goTo, openImport }){
   const [month, setMonth] = useState(todayStr().slice(0,7));
   const [showRecords, setShowRecords] = useState(false);
 
@@ -13747,6 +13752,8 @@ function PayrollTab({ vendors, setVendors, reqs, setReqs, attendance, setAttenda
         style={{ display:"flex", alignItems:"center", gap:6, marginBottom:16, fontSize:14, fontWeight:600, color:INK, background:"none", border:"none", cursor:"pointer" }}>
         <Icon name="back" size={16} /> Back to dashboard
       </button>
+
+      <SalarySheetPanel vendors={vendors} lists={lists} nameAliases={nameAliases} showToast={showToast} />
 
       <div style={{ background:GRAD_INK, borderRadius:20, padding:18, marginBottom:14, boxShadow:SHADOW_LG }}>
         <div style={{ fontSize:11.5, fontWeight:600, color:"#8FA0BC", textTransform:"uppercase", letterSpacing:"0.08em" }}>
@@ -13834,6 +13841,196 @@ function PayrollTab({ vendors, setVendors, reqs, setReqs, attendance, setAttenda
     </div>
   );
 }
+
+// v6.82: salary sheets (PDF or Excel, one per site) -> the payment Excel in
+// the "Salary and Rent Sheet" layout: DATE, Site, Category, Sub-Category,
+// NAME, Paid By, AMOUNT, Amount After TDS, DESCRIPTION, PYMT STATUS, A/C NO.,
+// IFSC CODE, then On Roll / Off Roll / Total lines. AMOUNT = the sheet's own
+// NET PAYABLE (advance already taken off, travelling already added) - the app
+// never recalculates a salary the site has already worked out.
+const SALARY_EXPORT_COLS = ["DATE","Site","Category","Sub-Category","NAME","Paid By","AMOUNT","Amount After TDS","DESCRIPTION","PYMT STATUS","A/C NO.","IFSC CODE"];
+function SalarySheetPanel({ vendors, lists, nameAliases, showToast }){
+  const [busy, setBusy] = useState(false);
+  const [sheets, setSheets] = useState([]);       // [{ id, file, site, monthKey, monthName, rows:[...], sheetTotals, warnings, scanned }]
+  const [paidByAll, setPaidByAll] = useState("");
+  const fileRef = React.useRef(null);
+  const sites = (lists && lists.sites) || [];
+  const people = ["Company", ...(((lists && lists.people) || []).filter(x => x !== "Company"))];
+  const siteName = raw => { const k = salaryNameKey(raw); return sites.find(x => salaryNameKey(x) === k) || (raw ? raw.toUpperCase() : ""); };
+
+  async function onFiles(list){
+    const files = [...(list||[])];
+    if (!files.length) return;
+    setBusy(true);
+    const out = [];
+    for (const f of files) {
+      try {
+        const r = await readSalarySheetFile(f);
+        const site = siteName(r.site);
+        const rows = (r.rows||[]).map((x, i) => {
+          const m = matchSalaryRow(x, vendors, site, nameAliases);
+          const v = m && m.v;
+          const roll = x.roll || (v && v.rollType === "Off Roll" ? "Offroll" : "Onroll");
+          return { ...x, key: i, include: x.net > 0, ledger: v || null, how: m ? m.how : "",
+            outName: v ? v.name : titleCaseName(x.name), paidBy: "", tdsNet: "", roll };
+        });
+        out.push({ id: uid(), file: r.file, scanned: !!r.scanned, site, monthKey: r.monthKey || "", monthName: r.monthName || "",
+          rows, sheetTotals: r.sheetTotals || [], warnings: r.warnings || [] });
+      } catch (e) {
+        out.push({ id: uid(), file: f.name, rows: [], sheetTotals: [], warnings: [`Couldn't read this file: ${e.message || e}`] });
+      }
+    }
+    setSheets(prev => [...prev, ...out]);
+    setBusy(false);
+    if (fileRef.current) fileRef.current.value = "";
+  }
+  const setSheet = (id, patch) => setSheets(prev => prev.map(s => s.id === id ? { ...s, ...patch } : s));
+  const setRow = (id, key, patch) => setSheets(prev => prev.map(s => s.id !== id ? s : { ...s, rows: s.rows.map(r => r.key === key ? { ...r, ...patch } : r) }));
+
+  const picked = sheets.flatMap(s => s.rows.filter(r => r.include).map(r => ({ s, r })));
+  const unmatched = picked.filter(x => !x.r.ledger).length;
+  const noBank = picked.filter(x => x.r.ledger && !(x.r.ledger.accNo && x.r.ledger.ifsc)).length;
+
+  function exportExcel(){
+    if (!picked.length) { showToast("Nothing ticked to export", "error"); return; }
+    const monthNameOf = s => s.monthName || (s.monthKey ? monthLabel(s.monthKey).split(" ")[0] : "");
+    const aoa = [SALARY_EXPORT_COLS];
+    const sums = {};
+    picked.forEach(({ s, r }) => {
+      const roll = r.roll === "Offroll" ? "Offroll" : "Onroll";
+      let desc = `${monthNameOf(s)} ${roll} Salary`;
+      if (r.advance) desc += ` - advance ${fmtINR(r.advance)} deducted`;
+      if (r.travelling) desc += ` + travelling ${fmtINR(r.travelling)}`;
+      const net = r.tdsNet !== "" && !isNaN(Number(r.tdsNet)) && Number(r.tdsNet) > 0 ? Number(r.tdsNet) : "";
+      const d = nextMonthFirst(s.monthKey);
+      const [yy, mm, dd] = d.split("-").map(Number);
+      aoa.push([ new Date(yy, mm - 1, dd), s.site || "", "Salary", "Salary", r.outName, r.paidBy || paidByAll || "",
+        Number(r.net) || 0, net, desc, "Pending", (r.ledger && r.ledger.accNo) || "", (r.ledger && r.ledger.ifsc) || "" ]);
+      const label = roll === "Offroll" ? "Off Roll Salary" : "On Roll Salary";
+      sums[label] = (sums[label] || 0) + (net !== "" ? net : (Number(r.net) || 0));
+    });
+    aoa.push([]);
+    Object.entries(sums).forEach(([k, v]) => aoa.push(["", "", "", "", k, "", v]));
+    aoa.push(["", "", "", "", "Total", "", Object.values(sums).reduce((a,b)=>a+b, 0)]);
+    const ws = XLSX.utils.aoa_to_sheet(aoa, { cellDates: true, dateNF: "dd-mm-yyyy" });
+    // keep account numbers as text so Excel never rounds them
+    for (let r = 1; r < aoa.length; r++) { const a = XLSX.utils.encode_cell({ r, c: 10 }); if (ws[a] && ws[a].v !== "") { ws[a].t = "s"; ws[a].v = String(ws[a].v); } }
+    ws["!cols"] = [12, 12, 10, 12, 28, 12, 12, 14, 36, 11, 20, 14].map(w => ({ wch: w }));
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "Salary");
+    const months = [...new Set(sheets.map(s => s.monthKey).filter(Boolean))].map(k => monthLabel(k)).join(", ");
+    const siteList = [...new Set(picked.map(x => x.s.site).filter(Boolean))].join(" & ");
+    XLSX.writeFile(wb, `Salary Sheet ${months || ""}${siteList ? " - " + siteList : ""}.xlsx`.replace(/\s+/g, " ").replace(/[\\/:*?"<>|]/g, "-"));
+    showToast(`Exported ${picked.length} salary row(s)`);
+  }
+
+  const card = { background:SURFACE, borderRadius:20, padding:16, marginBottom:14, border:`1px solid ${SAND}`, boxShadow:SHADOW };
+  return (
+    <div style={card}>
+      <div style={{ display:"flex", alignItems:"center", justifyContent:"space-between", gap:10 }}>
+        <div>
+          <div style={{ fontWeight:700, fontSize:15, color:INK }}>Salary sheets → payment Excel</div>
+          <div style={{ fontSize:12, color:MUTED, marginTop:2 }}>Upload each site's salary sheet (PDF saved from Excel, or the Excel). Exports the payment list with Paid By and Amount After TDS.</div>
+        </div>
+      </div>
+      <input ref={fileRef} type="file" multiple accept=".pdf,.xlsx,.xls,.xlsb,.csv,application/pdf" style={{ display:"none" }}
+        onChange={e => onFiles(e.target.files)} />
+      <button onClick={() => fileRef.current && fileRef.current.click()} disabled={busy}
+        style={{ width:"100%", marginTop:12, padding:"12px", borderRadius:14, border:"none", background:GRAD, color:"#fff", fontWeight:700, fontSize:14, cursor:"pointer", opacity: busy ? .6 : 1 }}>
+        {busy ? "Reading…" : sheets.length ? "Add another site's sheet" : "Upload salary sheets"}
+      </button>
+
+      {sheets.map(s => {
+        const inc = s.rows.filter(r => r.include);
+        const sum = inc.reduce((a, r) => a + (Number(r.net) || 0), 0);
+        const allSum = s.rows.reduce((a, r) => a + (Number(r.net) || 0), 0);
+        const sheetNet = s.sheetTotals.filter(t => t.net != null && t.net > 0).reduce((a, t) => a + t.net, 0);
+        const totalsOk = sheetNet > 0 ? Math.abs(sheetNet - allSum) <= 1 : null;
+        return (
+          <div key={s.id} style={{ marginTop:14, paddingTop:12, borderTop:`1px solid ${SAND}` }}>
+            <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", gap:8 }}>
+              <div style={{ fontWeight:700, fontSize:13.5, color:INK, minWidth:0, overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap" }}>{s.file}</div>
+              <button onClick={() => setSheets(prev => prev.filter(x => x.id !== s.id))}
+                style={{ flexShrink:0, border:"none", background:"none", color:RED, fontWeight:700, fontSize:12.5, cursor:"pointer" }}>Remove</button>
+            </div>
+            {s.warnings.map((w, i) => (
+              <div key={i} style={{ marginTop:8, padding:10, borderRadius:12, background:"var(--x-fdecee)", color:INK, fontSize:12.5, lineHeight:1.5 }}>{w}</div>
+            ))}
+            {s.rows.length > 0 && (
+              <React.Fragment>
+                <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:8, marginTop:10 }}>
+                  <select style={inputStyle} value={s.site} onChange={e => setSheet(s.id, { site: e.target.value })}>
+                    <option value="">Site…</option>
+                    {[...new Set([...sites, s.site].filter(Boolean))].map(x => <option key={x} value={x}>{x}</option>)}
+                  </select>
+                  <input type="month" style={inputStyle} value={s.monthKey} onChange={e => setSheet(s.id, { monthKey: e.target.value, monthName: e.target.value ? monthLabel(e.target.value).split(" ")[0] : "" })} />
+                </div>
+                <div style={{ fontSize:12.5, marginTop:8, color: totalsOk === false ? RED : MUTED }}>
+                  {s.rows.length} people read · net ₹{fmtINR(allSum)}
+                  {totalsOk === true && <span style={{ color:GREEN, fontWeight:700 }}> · matches the sheet's Total ✓</span>}
+                  {totalsOk === false && <span style={{ fontWeight:700 }}> · sheet's Total says ₹{fmtINR(sheetNet)} - please check</span>}
+                </div>
+                <div style={{ display:"flex", flexDirection:"column", gap:8, marginTop:10 }}>
+                  {s.rows.map(r => (
+                    <div key={r.key} style={{ padding:10, borderRadius:14, background:CREAM, opacity: r.include ? 1 : .55 }}>
+                      <div style={{ display:"flex", gap:10, alignItems:"flex-start" }}>
+                        <input type="checkbox" checked={r.include} onChange={e => setRow(s.id, r.key, { include: e.target.checked })} style={{ marginTop:3, width:18, height:18, accentColor:"var(--accent)" }} />
+                        <div style={{ flex:1, minWidth:0 }}>
+                          <div style={{ fontWeight:700, fontSize:13.5, color:INK }}>{r.outName}</div>
+                          <div style={{ fontSize:11.5, color:MUTED, marginTop:2 }}>
+                            {r.ledger ? `Ledger matched by ${r.how}` : "No ledger found - name kept as on the sheet, no bank details"}
+                            {r.ledger && !(r.ledger.accNo && r.ledger.ifsc) ? " · ledger has no bank details" : ""}
+                            {` · ${r.roll === "Offroll" ? "Off roll" : "On roll"} · ${r.paidDays || "?"} paid day(s)`}
+                            {r.advance ? ` · advance ₹${fmtINR(r.advance)} taken off` : ""}{r.travelling ? ` · travel ₹${fmtINR(r.travelling)} added` : ""}
+                          </div>
+                          {r.check && <div style={{ fontSize:11.5, color:RED, marginTop:2 }}>{r.check}</div>}
+                        </div>
+                        <div style={{ fontWeight:700, fontSize:14, color:INK, whiteSpace:"nowrap" }}>₹{fmtINR(r.net)}</div>
+                      </div>
+                      {r.include && (
+                        <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:8, marginTop:8 }}>
+                          <select style={{ ...inputStyle, padding:"9px 10px", fontSize:14 }} value={r.paidBy} onChange={e => setRow(s.id, r.key, { paidBy: e.target.value })}>
+                            <option value="">{paidByAll ? `Paid by: ${paidByAll}` : "Paid by…"}</option>
+                            {people.map(x => <option key={x} value={x}>{x}</option>)}
+                          </select>
+                          <input type="number" inputMode="decimal" placeholder="Amount after TDS" style={{ ...inputStyle, padding:"9px 10px", fontSize:14 }}
+                            value={r.tdsNet} onChange={e => setRow(s.id, r.key, { tdsNet: e.target.value })} />
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+                <div style={{ fontSize:12, color:MUTED, marginTop:6 }}>{inc.length} ticked · ₹{fmtINR(sum)}</div>
+              </React.Fragment>
+            )}
+          </div>
+        );
+      })}
+
+      {picked.length > 0 && (
+        <div style={{ marginTop:14, paddingTop:12, borderTop:`1px solid ${SAND}` }}>
+          <Field label="Paid By for every row" hint="Each row's own choice above wins over this.">
+            <select style={inputStyle} value={paidByAll} onChange={e => setPaidByAll(e.target.value)}>
+              <option value="">— leave blank —</option>
+              {people.map(x => <option key={x} value={x}>{x}</option>)}
+            </select>
+          </Field>
+          {(unmatched > 0 || noBank > 0) && (
+            <div style={{ fontSize:12.5, color:INK, background:"var(--x-fff7e8)", borderRadius:12, padding:10, marginBottom:10, lineHeight:1.5 }}>
+              {unmatched > 0 && <div>{unmatched} person(s) have no ledger yet - they're exported with the sheet's name and no bank details.</div>}
+              {noBank > 0 && <div>{noBank} ledger(s) have no account number / IFSC - those cells stay blank.</div>}
+            </div>
+          )}
+          <button onClick={exportExcel}
+            style={{ width:"100%", padding:"13px", borderRadius:14, border:"none", background:GREEN_BG, color:"#fff", fontWeight:700, fontSize:15, cursor:"pointer", display:"flex", alignItems:"center", justifyContent:"center", gap:8 }}>
+            <Icon name="download" size={18} color="#fff" /> Export {picked.length} salary row(s) to Excel
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function PayrollRow({ row, month, onGenerate }){
   const { v, isVar, att, noSalary, missingAttendance, amount, already, eligible, synced, paidSynced } = row;
   return (
@@ -19720,6 +19917,323 @@ function daysInMonth(monthKey){
   return new Date(Number(m[1]), Number(m[2]), 0).getDate();
 }
 // Whole rupees - a payslip with paise looks like a mistake, not precision.
+/* ================= v6.82: SALARY SHEET READER ================= */
+// v6.82: read a salary sheet (Bhanderi format, or any similar table) from
+// positioned text items: [{ page, x, y, w, str }] - y grows DOWN the page.
+// Columns are found from where the numbers line up across the rows, then
+// named from the heading text above them (headings printed letter-by-letter
+// like "A D V A N C" still match). The last number column is Net Payable.
+const SAL_MONTHS = ["JANUARY","FEBRUARY","MARCH","APRIL","MAY","JUNE","JULY","AUGUST","SEPTEMBER","OCTOBER","NOVEMBER","DECEMBER"];
+function salNum(s){
+  const t = String(s||"").trim();
+  if (!t || /^[-–—]$/.test(t)) return 0;
+  const neg = /^\(.*\)$/.test(t) || t.startsWith("-");
+  const n = Number(t.replace(/[(),\s\-]/g, ""));
+  return isNaN(n) ? null : (neg ? -n : n);
+}
+// a table number: 15,000.00 / 30.00 / 666,000.00 / - ; plain integers count only when "wide"
+function salIsCellNum(s, w){
+  if (w && w.num) return true;                       // a number cell straight from Excel
+  const t = String(s||"").trim();
+  return /^[-–—]$/.test(t) || /^\(?-?\d{1,3}(,\d{2,3})*(\.\d+)?\)?$/.test(t) && (/[.,]/.test(t) || t.length >= 3) || /^\d+\.\d+$/.test(t);
+}
+function salSplitItems(items){
+  const out = [];
+  (items||[]).forEach(it => {
+    const str = String(it.str||"");
+    if (!str.trim()) return;
+    const cw = str.length ? (it.w || 0) / str.length : 0;
+    const re = /\S+/g; let m;
+    while ((m = re.exec(str))) out.push({ page: it.page, x: it.x + cw * m.index, w: cw * m[0].length, y: it.y, str: m[0], num: !!it.num });
+  });
+  return out;
+}
+function salLines(words){
+  const pages = [...new Set(words.map(w => w.page))].sort((a,b)=>a-b);
+  const lines = [];
+  pages.forEach(p => {
+    const ws = words.filter(w => w.page === p).sort((a,b) => a.y - b.y || a.x - b.x);
+    let cur = null;
+    ws.forEach(w => {
+      if (!cur || Math.abs(w.y - cur.y) > 2.2) { cur = { page:p, y:w.y, words:[] }; lines.push(cur); }
+      cur.words.push(w);
+    });
+  });
+  lines.forEach(l => l.words.sort((a,b)=>a.x-b.x));
+  return lines;
+}
+function parseSalarySheetItems(items){
+  const runs = (items||[]).filter(it => String(it.str||"").trim()).map(it => ({ ...it, str: String(it.str).trim() }));
+  const words = salSplitItems(items);
+  const lines = salLines(words);
+  const warnings = [];
+  const textOf = l => l.words.map(w => w.str).join(" ");
+  const all = lines.map(textOf).join("\n");
+  let site = "", monthKey = "", monthName = "";
+  const sm = all.match(/([A-Z][A-Za-z]+)\s+SITE\b/i);
+  if (sm) site = sm[1].toUpperCase();
+  const mm = all.match(/MONTH\s+OF\s+([A-Za-z]+)\s*,?\s*(\d{4})/i);
+  if (mm) {
+    const idx = SAL_MONTHS.findIndex(n => n.startsWith(mm[1].toUpperCase().slice(0,3)));
+    if (idx >= 0) { monthKey = `${mm[2]}-${String(idx+1).padStart(2,"0")}`; monthName = SAL_MONTHS[idx][0] + SAL_MONTHS[idx].slice(1).toLowerCase(); }
+  }
+  // ---- table blocks: each starts at a heading line holding NAME ----
+  const heads = lines.filter(l => l.words.some(w => /^NAME$/i.test(w.str)));
+  if (!heads.length) { warnings.push("Couldn't find the NAME column heading."); return { site, monthKey, monthName, rows:[], sheetTotals:[], warnings }; }
+  const order = l => l.page * 100000 + l.y;
+  const blocks = heads.map((h, i) => {
+    const next = heads[i+1];
+    return { head:h, lines: lines.filter(l => order(l) > order(h) + 2 && (!next || order(l) < order(next) - 16)) };
+  });
+  const sectionAt = [];
+  lines.forEach(l => { const s = textOf(l).match(/\b(On|Off)\s*-?\s*Roll\b/i); if (s) sectionAt.push({ o: order(l), roll: s[1].toLowerCase() === "on" ? "Onroll" : "Offroll" }); });
+  const rollAt = o => { let r = ""; sectionAt.forEach(s => { if (s.o <= o) r = s.roll; }); return r; };
+
+  const rows = [], sheetTotals = [];
+  blocks.forEach(b => {
+    const h = b.head;
+    const band = words.filter(w => w.page === h.page && Math.abs(w.y - h.y) <= 16);
+    const nameW = h.words.find(w => /^NAME$/i.test(w.str));
+    const desigW = band.find(w => /^DESIGNATION$/i.test(w.str));
+    const remW = band.find(w => /^REMARKS?$/i.test(w.str));
+    let remarksX = remW ? remW.x - 6 : 1e9;
+    const leftLimit = desigW ? desigW.x + 30 : nameW.x + 120;
+    // candidate data lines: 3+ table numbers between the name/designation area and Remarks
+    const numsOf = l => l.words.filter(w => salIsCellNum(w.str, w) && w.x > leftLimit && w.x + (w.w||0) < remarksX + 4);
+    const cand = b.lines.filter(l => numsOf(l).length >= 3);
+    if (!cand.length) return;
+    // columns from right edges (numbers are right-aligned); centre = average token centre
+    const toks = cand.flatMap(l => numsOf(l));
+    const edges = toks.map(w => ({ e: w.x + (w.w||0), c: w.x + (w.w||0)/2 })).sort((a,b) => a.e - b.e);
+    const cols = [];
+    edges.forEach(t => { const c = cols[cols.length-1]; if (c && t.e - c.max <= 10) { c.max = t.e; c.sum += t.e; c.csum += t.c; c.n++; } else cols.push({ min:t.e, max:t.e, sum:t.e, csum:t.c, n:1 }); });
+    cols.forEach(c => { c.edge = c.sum / c.n; c.center = c.csum / c.n; c.words = []; });
+    // name each column from the heading words nearest its centre (headings are centred)
+    // whole heading cells ("NET PAYABLE" stays together; "A D V A N C" is one run too)
+    const hdrWords = runs.filter(w => w.page === h.page && Math.abs(w.y - h.y) <= 12 && w.x + (w.w||0) > leftLimit - 10);
+    hdrWords.forEach(w => {
+      const cx = w.x + (w.w||0)/2;
+      let best = null, bd = 1e9;
+      cols.forEach(c => { const d = Math.abs(cx - c.center); if (d < bd) { bd = d; best = c; } });
+      if (best && bd <= 32) best.words.push(w);
+    });
+    cols.forEach(c => { c.label = c.words.sort((a,b) => a.y - b.y || a.x - b.x).map(w => w.str).join("").replace(/\s+/g, "").toUpperCase(); });
+    if (cols.length) remarksX = Math.min(remarksX, cols[cols.length-1].max + 2);
+    // headings printed vertically arrive letter-scrambled: "has these letters" test
+    const hasLetters = (label, word) => { if (label.length > word.length + 10) return false; const pool = {}; [...label].forEach(ch => pool[ch] = (pool[ch]||0) + 1); return [...word].every(ch => pool[ch]-- > 0); };
+    const pick = (re, not, letters) => cols.find(c => (re.test(c.label) || (letters && hasLetters(c.label, letters))) && !(not && not.test(c.label)));
+    const key = {};
+    key.net = pick(/NET/) || cols[cols.length-1];
+    key.advance = pick(/ADVANC/, /NETPAY/, "ADVANC");
+    key.travelling = pick(/TRAVEL/, /NETPAY/);
+    key.payable = pick(/PAYABLE/, /NET/);
+    key.paidDays = pick(/PAID/, /PAYABLE/);
+    key.perDay = pick(/PERDAY|GROSS\/|DAY\(/);
+    key.ctc = pick(/CTC|GROSS(?!\/)/, /PERDAY|DAY\(/) || cols[0];
+    key.present = pick(/PRESENT/, /PAID/, "PRESENT");
+    const colKey = new Map(); Object.entries(key).forEach(([k, c]) => { if (c && !colKey.has(c)) colKey.set(c, k); });
+    const valuesOf = l => {
+      const v = {};
+      numsOf(l).forEach(w => {
+        const e = w.x + (w.w||0);
+        let best = null, bd = 1e9;
+        cols.forEach(c => { const d = Math.abs(e - c.edge); if (d < bd) { bd = d; best = c; } });
+        if (best && bd <= 14 && colKey.has(best)) { const k = colKey.get(best); if (v[k] == null) v[k] = salNum(w.str); }
+      });
+      return v;
+    };
+    // where names and designations start: the two leftmost x positions at which
+    // text runs begin on most rows (S.N. / HR numbers excluded)
+    const starts = [];
+    cand.forEach((l, li) => runs.filter(r => r.page === l.page && Math.abs(r.y - l.y) <= 3 && r.x < leftLimit - 2 && /[A-Za-z]{2}/.test(r.str.replace(/^\d+/, "")))
+      .forEach(r => { const lead = r.str.match(/^(\d+)\s*[A-Za-z]/); starts.push({ x: lead ? r.x + (r.w||0) * lead[1].length / r.str.length : r.x, li }); }));
+    starts.sort((a,b)=>a.x-b.x);
+    const sc = [];
+    starts.forEach(t => { const c = sc[sc.length-1]; if (c && t.x - c.min <= 10) { c.max = t.x; c.rows.add(t.li); } else sc.push({ min:t.x, max:t.x, rows:new Set([t.li]) }); });
+    const common = sc.filter(c => c.rows.size >= Math.max(2, cand.length * 0.6)).sort((a,b)=>a.min-b.min);
+    const nameColX = common[0] ? common[0].min : nameW.x;
+    const desigColX = common[1] ? common[1].min : (desigW ? (nameW.x + desigW.x) / 2 : null);
+    const snMaxX = nameColX - 2;
+    const hasHrCol = runs.some(r => r.page === h.page && Math.abs(r.y - h.y) <= 12 && /\bHR\b|EMP\.?\s*(CODE|NO)|EMPLOYEE\s*(CODE|NO|ID)/i.test(r.str));
+    cand.forEach((l, i) => {
+      const prev = cand[i-1], next = cand[i+1];
+      const lo = prev && prev.page === l.page ? Math.max(l.y - 11, (prev.y + l.y) / 2) : l.y - 11;
+      const hi = next && next.page === l.page ? Math.min(l.y + 11, (l.y + next.y) / 2) : l.y + 11;
+      const inHead = w => w.page === h.page && w.y <= h.y + 12 && Math.abs(w.y - l.y) > 3;   // stacked heading text, not this row
+      const near = words.filter(w => w.page === l.page && w.y >= lo && w.y < hi && !inHead(w));
+      // left side from whole text runs (a run = one cell's text): S.N., HR, name, designation
+      const nearRuns = runs.filter(r => r.page === l.page && r.y >= lo && r.y < hi && !inHead(r) && r.x < leftLimit - 2 && (!salIsCellNum(r.str, r) || /^\d{1,5}$/.test(r.str)));
+      const digits = nearRuns.filter(r => /^\d+$/.test(r.str)).sort((a,b) => a.x - b.x);
+      let sn = "", hr = "";
+      // an HR No. glued to the front of the name ("7ASHOK CHOUDHARY") is found first
+      if (hasHrCol) {
+        const glued = nearRuns.filter(r => /^\d+\s*[A-Za-z]/.test(r.str)).sort((a,b) => a.x - b.x)[0];
+        if (glued) hr = glued.str.match(/^(\d+)/)[1];
+      }
+      if (hr) { if (digits.length) sn = digits[0].str; }
+      else
+      if (digits.length >= 2) { sn = digits[0].str; hr = hasHrCol ? digits[digits.length-1].str : ""; }
+      else if (digits.length === 1) { if (!hasHrCol || (digits[0].x < nameColX - 25 && digits[0].x < snMaxX)) sn = digits[0].str; else hr = digits[0].str; }
+      if (!hasHrCol && hr && !sn) { sn = hr; hr = ""; }
+      const nameParts = [], desigParts = [];
+      nearRuns.filter(r => /[A-Za-z]/.test(r.str)).forEach(r => {
+        let str = r.str, x = r.x;
+        const lead = str.match(/^(\d+)\s*([A-Za-z].*)$/);          // "7ASHOK CHOUDHARY" -> HR 7
+        if (lead && hasHrCol && hr === lead[1]) { x = r.x + (r.w||0) * (str.length - lead[2].length) / str.length; str = lead[2]; }
+        const cw = str.length ? (r.w||0) * (str.length / r.str.length) / str.length : 0;
+        if (desigColX == null || x >= desigColX - 6) { (desigColX == null ? nameParts : desigParts).push({ y:r.y, x, s:str }); return; }
+        // a name run that runs on into the designation column ("PRAJAPATPROJECT MANAGER")
+        const cutAt = Math.round((desigColX - x) / (cw || 1));
+        if (cw && cutAt > 0 && cutAt < str.length && x + cw * str.length > desigColX + 4) {
+          nameParts.push({ y:r.y, x, s:str.slice(0, cutAt) });
+          desigParts.push({ y:r.y, x: desigColX, s:str.slice(cutAt) });
+        } else nameParts.push({ y:r.y, x, s:str });
+      });
+      const join = ps => ps.sort((a,b) => a.y - b.y || a.x - b.x).map(p => p.s).join(" ").replace(/\s+/g, " ").trim();
+      const name = join(nameParts), designation = join(desigParts);
+      const v = valuesOf(l);
+      const remarks = near.filter(w => w.x >= remarksX).sort((a,b) => a.y - b.y || a.x - b.x).map(w => w.str).join(" ").trim();
+      if (!name || /^(grand\s*)?total$/i.test(name)) { sheetTotals.push({ roll: rollAt(order(l)), ...v }); return; }
+      const row = { sn, hrNo: hr, name, designation, roll: rollAt(order(l)),
+        ctc: v.ctc || 0, present: v.present || 0, paidDays: v.paidDays || 0, perDay: v.perDay || 0, payable: v.payable || 0,
+        advance: v.advance || 0, travelling: v.travelling || 0, net: v.net != null ? v.net : 0, remarks, page: l.page };
+      if (row.payable) {
+        const expect = row.payable - row.advance + row.travelling;
+        if (Math.abs(expect - row.net) > 1) row.check = `Net ₹${row.net} doesn't equal payable ₹${row.payable} − advance ₹${row.advance} + travel ₹${row.travelling}`;
+      }
+      rows.push(row);
+    });
+  });
+  if (!rows.length) warnings.push("No salary rows found.");
+  return { site, monthKey, monthName, rows, sheetTotals, warnings };
+}
+// v6.82: an Excel salary sheet becomes the same kind of positioned items, one
+// per cell (numbers right-aligned in a 70-wide column), so one reader serves both.
+function salaryItemsFromSheetRows(aoa, rawAoa, page){
+  // columns as wide as their longest text (like Excel auto-fit); headings centred,
+  // text left-aligned, numbers right-aligned - the same geometry as a PDF export
+  const CH = 5;
+  const widths = [];
+  (aoa||[]).forEach(row => (row||[]).forEach((cell, c) => {
+    const len = String(cell == null ? "" : cell).trim().length;
+    widths[c] = Math.max(widths[c] || 40, Math.min(len, 40) * CH + 12);
+  }));
+  const xs = []; let acc = 0; widths.forEach((w, c) => { xs[c] = acc; acc += w || 40; });
+  const headRow = (aoa||[]).findIndex(row => (row||[]).some(c => /^NAME$/i.test(String(c||"").trim())));
+  const items = [];
+  (aoa||[]).forEach((row, r) => (row||[]).forEach((cell, c) => {
+    const str = String(cell == null ? "" : cell).trim();
+    if (!str) return;
+    const raw = rawAoa && rawAoa[r] ? rawAoa[r][c] : undefined;
+    const isNum = typeof raw === "number" || /^[-–—]$/.test(str);
+    const w = Math.min(str.length * CH, (widths[c] || 40) - 6);
+    const x = r === headRow ? xs[c] + ((widths[c]||40) - w) / 2 : isNum ? xs[c] + (widths[c]||40) - 4 - w : xs[c] + 3;
+    items.push({ page: page || 1, x, y: r * 14, w, str, num: isNum });
+  }));
+  return items;
+}
+
+
+// v6.82: PDF reading (pdf.js 3.2.146, Mozilla, Apache-2.0 - vendor/pdfjs-LICENSE.txt).
+// Loaded only when a salary sheet PDF is opened. isEvalSupported:false closes
+// the font-code issue in this version (CVE-2024-4367); fonts aren't loaded.
+let _pdfjsPromise = null;
+function loadPdfJs(){
+  if (window.pdfjsLib) return Promise.resolve(window.pdfjsLib);
+  if (_pdfjsPromise) return _pdfjsPromise;
+  _pdfjsPromise = new Promise((resolve, reject) => {
+    const sc = document.createElement("script");
+    sc.src = "vendor/pdf.min.js";
+    sc.onload = () => {
+      const lib = window.pdfjsLib || window["pdfjs-dist/build/pdf"];
+      if (!lib) { reject(new Error("PDF reader didn't load")); return; }
+      lib.GlobalWorkerOptions.workerSrc = "vendor/pdf.worker.min.js";
+      window.pdfjsLib = lib; resolve(lib);
+    };
+    sc.onerror = () => { _pdfjsPromise = null; reject(new Error("PDF reader couldn't be loaded - open the app once while online")); };
+    document.head.appendChild(sc);
+  });
+  return _pdfjsPromise;
+}
+async function readPdfTextItems(file){
+  const lib = await loadPdfJs();
+  const data = new Uint8Array(await file.arrayBuffer());
+  const doc = await lib.getDocument({ data, isEvalSupported:false, disableFontFace:true, useSystemFonts:false }).promise;
+  const items = [];
+  for (let p = 1; p <= doc.numPages; p++) {
+    const page = await doc.getPage(p);
+    const vp = page.getViewport({ scale: 1 });
+    const tc = await page.getTextContent();
+    tc.items.forEach(it => {
+      if (!it.str || !it.str.trim()) return;
+      const [x0, y0] = vp.convertToViewportPoint(it.transform[4], it.transform[5]);
+      const [x1, y1] = vp.convertToViewportPoint(it.transform[4] + (it.width||0), it.transform[5]);
+      items.push({ page: p, x: Math.min(x0, x1), y: y0, w: Math.abs(x1 - x0) || Math.abs(y1 - y0), str: it.str });
+    });
+  }
+  return { items, pages: doc.numPages };
+}
+// One salary sheet file (PDF or Excel) -> parsed result + file name
+async function readSalarySheetFile(file){
+  const name = file.name || "file";
+  if (/\.pdf$/i.test(name) || file.type === "application/pdf") {
+    const { items, pages } = await readPdfTextItems(file);
+    if (!items.length) return { file:name, scanned:true, pages, rows:[], sheetTotals:[], warnings:[
+      "This PDF is a scanned picture - there is no text in it to read. Ask the site for the PDF saved straight from Excel (File → Save as PDF), or the Excel file itself, before it's printed and signed."] };
+    return { file:name, ...parseSalarySheetItems(items) };
+  }
+  const buf = await file.arrayBuffer();
+  const wb = fixLongNumberText(XLSX.read(buf, { type:"array", cellDates:false }));
+  const items = [];
+  wb.SheetNames.forEach((sn, i) => {
+    const ws = wb.Sheets[sn]; if (!ws) return;
+    const shown = XLSX.utils.sheet_to_json(ws, { header:1, defval:"", raw:false });
+    const raw = XLSX.utils.sheet_to_json(ws, { header:1, defval:"", raw:true });
+    items.push(...salaryItemsFromSheetRows(shown, raw, i + 1));
+  });
+  return { file:name, ...parseSalarySheetItems(items) };
+}
+// Which employee ledger a sheet row is: HR No. (= the ledger's Emp code), else
+// the name - exact, a name cut short by the PDF column ("KANSOTIY"), or a
+// near spelling. Ledgers at the sheet's site are preferred.
+function salaryNameKey(n){ return String(n||"").toLowerCase().replace(/[^a-z]+/g, " ").trim(); }
+function matchSalaryRow(row, vendors, site, aliases){
+  const emps = (vendors||[]).filter(v => (v.ledgerType||"") === "Employee");
+  const bySite = list => {
+    if (list.length <= 1 || !site) return list;
+    const at = list.filter(v => (v.sites||[]).some(s => salaryNameKey(s) === salaryNameKey(site)));
+    return at.length ? at : list;
+  };
+  const one = list => { const l = bySite(list); return l.length === 1 ? l[0] : null; };
+  if (row.hrNo) {
+    const hit = one(emps.filter(v => String(v.empCode||"").trim().replace(/^0+/, "") === String(row.hrNo).replace(/^0+/, "")));
+    if (hit) return { v: hit, how: "HR No." };
+  }
+  const key = salaryNameKey(resolveAliasName(row.name, aliases));
+  if (!key) return null;
+  const nk = v => salaryNameKey(resolveAliasName(v.name, aliases));
+  let hit = one(emps.filter(v => nk(v) === key));
+  if (hit) return { v: hit, how: "name" };
+  const sq = x => x.replace(/ /g, "");
+  if (sq(key).length >= 8) {
+    hit = one(emps.filter(v => sq(nk(v)).startsWith(sq(key)) || sq(key).startsWith(sq(nk(v)))));
+    if (hit) return { v: hit, how: "name (cut short)" };
+  }
+  const sorted = k => k.split(" ").sort().join(" ");
+  hit = one(emps.filter(v => sorted(nk(v)) === sorted(key)));
+  if (hit) return { v: hit, how: "name (word order)" };
+  const cap = key.length >= 10 ? 2 : 1;
+  hit = one(emps.filter(v => levenshteinWithin(sq(nk(v)), sq(key), cap) <= cap));
+  if (hit) return { v: hit, how: "similar name" };
+  return null;
+}
+function titleCaseName(n){ return String(n||"").toLowerCase().replace(/(^|[\s.])([a-z])/g, (m, a, b) => a + b.toUpperCase()); }
+function nextMonthFirst(monthKey){
+  const m = String(monthKey||"").match(/^(\d{4})-(\d{2})$/); if (!m) return todayStr();
+  let y = Number(m[1]), mo = Number(m[2]) + 1; if (mo === 13) { mo = 1; y++; }
+  return `${y}-${String(mo).padStart(2,"0")}-01`;
+}
+
 // v6.81: salary payments synced from "Payment to be done" count in Payroll.
 // A payment is a salary when its category or sub-category says Salary; it is
 // for the month BEFORE its Payment Date (paid 5 Dec = November's salary), and
