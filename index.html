@@ -250,7 +250,7 @@
 <script type="text/babel" data-presets="react">
 const { useState, useEffect, useCallback, useMemo } = React;
 
-const APP_VERSION = "6.83";
+const APP_VERSION = "6.84";
 
 /* ---------- Google Drive backup ----------
    Paste your own OAuth Client ID below (from Google Cloud Console — see README.md,
@@ -278,6 +278,10 @@ const GOOGLE_DRIVE_APP_ID = "60621934527";
 
 /* Newest first. Add a block each time something changes. */
 const CHANGELOG = [
+  { v:"6.84", date:"2026-12-15", title:"No more freezing during sheet sync", items:[
+    "Payment to be done, Master and Office Master all come from one big Excel. Each used to download and read the whole file separately - three times at every app open and every 20 minutes - which froze every screen. The file is now read once and shared, and isn't downloaded again until it actually changes in Drive.",
+    "A stray calculation at the very bottom of a sheet (row 1,048,576) no longer makes the app walk a million empty rows - reading stops where the payment rows end.",
+    "Big Excel files are now read in the background, so screens keep working while a sync runs."]},
   { v:"6.83", date:"2026-12-14", title:"Smoother sync, safer backup, one-tap partner repayment", items:[
     "Sheets sync: when the background sync finds only new rows (up to 50), they're added straight away - no Review & import tap. Changed, removed or unreadable rows still wait for review. Switch it off on the Sync from Google Sheets screen.",
     "Drive backup: once a day, and whenever the records suddenly drop by 30% or more, a dated copy 'ERP-Data backup <date>.json' is kept in the backup folder (last 30 kept, older ones go to Drive's Trash). A bad import or a wiped phone can no longer overwrite your only backup.",
@@ -2597,6 +2601,74 @@ function fixLongNumberText(wb){
   });
   return wb;
 }
+// v6.84: several sync sources often point at ONE workbook (Payment to be
+// done, Master and Office Master all live in "All Expenses 25-26.xlsx").
+// Each used to download and parse the whole file again - three times per
+// sync, at every app open and every 20 minutes - which froze the phone on
+// a big file. Now a file is downloaded and parsed once per version
+// (Drive's modifiedTime): sources sharing it reuse the same parsed copy, and
+// an unchanged file isn't downloaded again at all.
+const __driveWbCache = new Map();   // fileId|variant -> { mod, promise }
+// v6.84: reading a big workbook (a 37 MB Excel took 14 s on a laptop, far
+// longer on a phone) used to block the whole app while it ran. It now runs
+// in a background worker so screens stay usable during a sync. If a worker
+// can't start for any reason, it falls back to reading here, as before.
+let __xlsxWorkerOk = true;
+function readWorkbookInBackground(buf, opts){
+  if (!__xlsxWorkerOk || typeof Worker === "undefined" || typeof Blob === "undefined") return Promise.resolve(XLSX.read(buf, opts));
+  return new Promise((resolve, reject) => {
+    let w, url;
+    const done = () => { try { w && w.terminate(); } catch (_) {} try { url && URL.revokeObjectURL(url); } catch (_) {} };
+    const fallback = () => { done(); __xlsxWorkerOk = false; try { resolve(XLSX.read(buf, opts)); } catch (e) { reject(e); } };
+    try {
+      const lib = new URL("vendor/xlsx.full.min.js", location.href).href;
+      const code = "self.onmessage=function(e){try{importScripts(e.data.lib);var wb=XLSX.read(new Uint8Array(e.data.buf),e.data.opts);self.postMessage({ok:true,wb:wb});}catch(err){self.postMessage({ok:false,msg:String(err&&err.message||err)});}};";
+      url = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
+      w = new Worker(url);
+      w.onmessage = (e) => {
+        const d = e.data || {};
+        if (d.ok) { done(); resolve(d.wb); }
+        else if (/importScripts|NetworkError|Failed to execute|is not defined/i.test(d.msg || "")) fallback();
+        else { done(); reject(new Error(d.msg || "Couldn't read the file")); }
+      };
+      w.onerror = (ev) => { if (ev && ev.preventDefault) ev.preventDefault(); fallback(); };
+      const copy = buf.slice(0);
+      w.postMessage({ lib, buf: copy, opts }, [copy]);
+    } catch (_) { fallback(); }
+  });
+}
+// v6.84: a sheet whose formatting runs to row 1,048,576 has a range that
+// size even when the data stops at row 2,000; reading it walked every one
+// of those empty rows. Shrink the range to the last cell that exists.
+function trimSheetRange(ws){
+  if (!ws || ws.__erpTrimmed || !ws["!ref"]) return ws;
+  // A stray calculation left at the very bottom of a sheet (e.g. a SUM in
+  // row 1,048,576) would keep the range huge, so the data block ends at the
+  // first gap of 1,000+ completely empty rows; cells far below it are not
+  // payment rows and are left out.
+  const cellRows = new Map();
+  let maxC = -1;
+  for (const a in ws) {
+    if (a[0] === "!") continue;
+    const c = ws[a]; if (!c || (c.v === undefined && c.f === undefined)) continue;
+    const d = XLSX.utils.decode_cell(a);
+    cellRows.set(d.r, Math.max(cellRows.get(d.r) ?? -1, d.c));
+  }
+  const rowsSorted = [...cellRows.keys()].sort((x, y) => x - y);
+  let maxR = -1;
+  for (let i = 0; i < rowsSorted.length; i++) {
+    if (i > 0 && rowsSorted[i] - rowsSorted[i - 1] > 1000) break;
+    maxR = rowsSorted[i];
+    if (cellRows.get(maxR) > maxC) maxC = cellRows.get(maxR);
+  }
+  const rg = XLSX.utils.decode_range(ws["!ref"]);
+  if (maxR >= 0 && (maxR < rg.e.r || maxC < rg.e.c)) {
+    rg.e.r = Math.min(rg.e.r, maxR); rg.e.c = Math.min(rg.e.c, maxC);
+    ws["!ref"] = XLSX.utils.encode_range(rg);
+  }
+  try { Object.defineProperty(ws, "__erpTrimmed", { value: true, enumerable: false }); } catch (_) {}
+  return ws;
+}
 async function driveReadFileById(fileId, token, tabHint, resourceKey, raw, syncKind){
   if (!fileId) throw new Error("No file has been chosen for this source yet — edit it and tap Choose file.");
   // supportsAllDrives=true matters specifically when the picked file lives
@@ -2640,21 +2712,31 @@ async function driveReadFileById(fileId, token, tabHint, resourceKey, raw, syncK
     // beats a confusing failure if it ever is.
     throw new Error(`"${meta.name}" is a Google file that isn't a spreadsheet — pick a Google Sheet or an Excel file instead.`);
   }
-  const fileRes = await driveApiFetch(
-    isGoogleSheet
-      ? `https://www.googleapis.com/drive/v3/files/${fileId}/export?mimeType=application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`
-      : `https://www.googleapis.com/drive/v3/files/${fileId}?alt=media&supportsAllDrives=true`,
-    token, { headers: resourceKeyHeader(fileId, resourceKey) }
-  );
-  const buf = await fileRes.arrayBuffer();
-  let wb;
-  try {
-    wb = fixLongNumberText(XLSX.read(buf, syncKind === "cash" ? { type: "array", cellDates: false, dateNF: "yyyy-mm-dd" } : { type: "array", cellDates: false }));
-  } catch (e) {
-    throw new Error(isGoogleSheet
-      ? `"${meta.name}" could not be read back after Google converted it to Excel format — this is usually temporary, try Sync now again.`
-      : `"${meta.name}" doesn't look like a valid Excel file — if it's actually a Google Sheet, edit this source and pick it again (the picker now supports Google Sheets directly).`);
+  const cacheKey = fileId + "|" + (syncKind === "cash" ? "cash" : "std");
+  const mod = String(meta.modifiedTime || "");
+  let cached = __driveWbCache.get(cacheKey);
+  if (!cached || !mod || cached.mod !== mod) {
+    const promise = (async () => {
+      const fileRes = await driveApiFetch(
+        isGoogleSheet
+          ? `https://www.googleapis.com/drive/v3/files/${fileId}/export?mimeType=application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`
+          : `https://www.googleapis.com/drive/v3/files/${fileId}?alt=media&supportsAllDrives=true`,
+        token, { headers: resourceKeyHeader(fileId, resourceKey) }
+      );
+      const buf = await fileRes.arrayBuffer();
+      try {
+        return fixLongNumberText(await readWorkbookInBackground(buf, syncKind === "cash" ? { type: "array", cellDates: false, dateNF: "yyyy-mm-dd" } : { type: "array", cellDates: false }));
+      } catch (e) {
+        throw new Error(isGoogleSheet
+          ? `"${meta.name}" could not be read back after Google converted it to Excel format — this is usually temporary, try Sync now again.`
+          : `"${meta.name}" doesn't look like a valid Excel file — if it's actually a Google Sheet, edit this source and pick it again (the picker now supports Google Sheets directly).`);
+      }
+    })();
+    cached = { mod, promise };
+    __driveWbCache.set(cacheKey, cached);
+    promise.catch(() => { if (__driveWbCache.get(cacheKey) === cached) __driveWbCache.delete(cacheKey); });
   }
+  const wb = await cached.promise;
   if (!wb.SheetNames.length) throw new Error(`"${meta.name}" has no sheets.`);
   const wantedTab = String(tabHint || "").trim().toLowerCase();
   let sheetName = wantedTab && wb.SheetNames.find(n => n.toLowerCase() === wantedTab);
@@ -2663,7 +2745,7 @@ async function driveReadFileById(fileId, token, tabHint, resourceKey, raw, syncK
     throw new Error(`"${meta.name}" has no tab named "${tabHint}" — found: ${wb.SheetNames.join(", ")}.`);
   }
   if (!sheetName) sheetName = wb.SheetNames.find(n => n.toLowerCase() !== "read me") || wb.SheetNames[0];
-  const ws = wb.Sheets[sheetName];
+  const ws = trimSheetRange(wb.Sheets[sheetName]);
   // raw:false (the default) reads a cell's DISPLAY text, which is exactly
   // right for everything that already works (dates as "DD-MMM-YYYY"-style
   // text, numbers as their formatted string). The Diesel Log sync kinds
@@ -19756,7 +19838,19 @@ function clearPaymentInSheet(ws, req, aliases){
   return { ok:true };
 }
 
-function normKey(k){ return String(k||"").toLowerCase().replace(/[^a-z0-9]/g,""); }
+// v6.84: remembered - the same few thousand names/headings are normalised
+// millions of times while a synced sheet is compared with the app.
+const __normKeyCache = new Map();
+function normKey(k){
+  const s = String(k||"");
+  let v = __normKeyCache.get(s);
+  if (v === undefined) {
+    v = s.toLowerCase().replace(/[^a-z0-9]/g,"");
+    if (__normKeyCache.size > 50000) __normKeyCache.clear();
+    __normKeyCache.set(s, v);
+  }
+  return v;
+}
 
 // v6.34: name-alias lookup. aliases is a user-maintained list of
 // {from, to} pairs — "from" is a spelling that shows up in the app's own
