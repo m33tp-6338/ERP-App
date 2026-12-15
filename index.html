@@ -250,7 +250,7 @@
 <script type="text/babel" data-presets="react">
 const { useState, useEffect, useCallback, useMemo } = React;
 
-const APP_VERSION = "6.84";
+const APP_VERSION = "6.85";
 
 /* ---------- Google Drive backup ----------
    Paste your own OAuth Client ID below (from Google Cloud Console — see README.md,
@@ -278,6 +278,9 @@ const GOOGLE_DRIVE_APP_ID = "60621934527";
 
 /* Newest first. Add a block each time something changes. */
 const CHANGELOG = [
+  { v:"6.85", date:"2026-12-15", title:"See every expense attached to a repayment", items:[
+    "Payment Register → a repayment's \"Expenses covered by this payment\" now lists every attached expense (it stopped at 12), newest first, with the count on top. Each one has its own Detach button, so a wrong one can be removed straight from the full list.",
+    "Raising a new repayment: the attached expenses are listed under the total, each with a remove button."]},
   { v:"6.84", date:"2026-12-15", title:"No more freezing during sheet sync", items:[
     "Payment to be done, Master and Office Master all come from one big Excel. Each used to download and read the whole file separately - three times at every app open and every 20 minutes - which froze every screen. The file is now read once and shared, and isn't downloaded again until it actually changes in Drive.",
     "A stray calculation at the very bottom of a sheet (row 1,048,576) no longer makes the app walk a million empty rows - reading stops where the payment rows end.",
@@ -8593,6 +8596,23 @@ function RequisitionForm({ vendors, setVendors, reqs, setReqs, expenses, setExpe
                   </div>
                 </div>
               )}
+              <div style={{ marginTop:9, paddingTop:7, borderTop:`1px solid ${SAND}`,
+                maxHeight: linkedRows.length > 12 ? 380 : "none", overflowY: linkedRows.length > 12 ? "auto" : "visible" }}>
+                {[...linkedRows].sort((a,b) => String(b.date||"").localeCompare(String(a.date||""))).map(e => (
+                  <div key={e.id} style={{ display:"flex", alignItems:"center", gap:8, padding:"6px 0" }}>
+                    <div style={{ flex:1, minWidth:0 }}>
+                      <div style={{ fontSize:12.5, color:INK, overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap" }}>{e.description || e.expenseType || "Expense"}</div>
+                      <div style={{ fontSize:11, color:MUTED }}>{e.paidBy || "Unassigned"}{e.date ? ` · ${fmtDate(e.date)}` : ""}</div>
+                    </div>
+                    <span className="num" style={{ fontSize:12.5, fontWeight:600, color:INK, flexShrink:0 }}>₹{fmtINR(e.amount)}</span>
+                    <button type="button" aria-label="Remove this expense"
+                      onClick={() => setLinked(prev => { const nx = new Set(prev); nx.delete(e.id); return nx; })}
+                      style={{ padding:7, borderRadius:9, background:"var(--x-fdecee)", border:"none", cursor:"pointer", flexShrink:0 }}>
+                      <Icon name="close" size={12} color={RED} />
+                    </button>
+                  </div>
+                ))}
+              </div>
               <div style={{ fontSize:12, color:MUTED, marginTop:9, lineHeight:1.5 }}>
                 These expenses are locked to this requisition when you save, so they can never be claimed twice.
               </div>
@@ -17141,7 +17161,14 @@ function RequisitionDetail({ req, vendors, reqs, setReqs, expenses, setExpenses,
 
             {covered.length > 0 && (
               <div style={{ marginTop:12 }}>
-                {covered.slice(0,12).map((e,i) => (
+                {/* v6.85: every attached expense is listed (was only the first 12),
+                    newest first, each with its own Detach - no need to detach some
+                    just to see the rest. A long list scrolls inside this box. */}
+                <div style={{ fontSize:11.5, fontWeight:700, color:MUTED, textTransform:"uppercase", letterSpacing:"0.06em", marginBottom:4 }}>
+                  {covered.length} expense(s) attached
+                </div>
+                <div style={{ maxHeight: covered.length > 12 ? 460 : "none", overflowY: covered.length > 12 ? "auto" : "visible" }}>
+                {[...covered].sort((a,b) => String(b.date||"").localeCompare(String(a.date||""))).map((e,i) => (
                   <div key={e.id} style={{ display:"flex", justifyContent:"space-between", alignItems:"center",
                     gap:8, padding:"7px 0", borderTop: i ? `1px solid ${SAND}` : `1px solid ${SAND}` }}>
                     <div style={{ minWidth:0 }}>
@@ -17154,16 +17181,18 @@ function RequisitionDetail({ req, vendors, reqs, setReqs, expenses, setExpenses,
                     </div>
                     <span className="num" style={{ fontWeight:600, color:INK, flexShrink:0 }}>₹{fmtINR(e.amount)}</span>
                     <button onClick={()=>{
-                        if (!confirm(`Detach this expense?\n\nIt goes back to waiting to be repaid.`)) return;
+                        if (!confirm(`Detach this expense?\n\n${e.description || e.expenseType || "Expense"} - ₹${fmtINR(e.amount)}${e.date ? " - " + fmtDate(e.date) : ""}\n\nIt goes back to waiting to be repaid.`)) return;
                         setExpenses((expenses||[]).map(x => x.id === e.id
                           ? { ...x, claimId:"", claimRef:"" } : x));
                         showToast("Detached");
                       }}
-                      style={{ padding:5, borderRadius:8, background:"var(--x-fdecee)", border:"none", cursor:"pointer", flexShrink:0 }}>
-                      <Icon name="close" size={12} color={RED} />
+                      aria-label="Detach this expense"
+                      style={{ padding:8, borderRadius:9, background:"var(--x-fdecee)", border:"none", cursor:"pointer", flexShrink:0 }}>
+                      <Icon name="close" size={13} color={RED} />
                     </button>
                   </div>
                 ))}
+                </div>
                 <div style={{ display:"flex", justifyContent:"space-between", paddingTop:10, marginTop:6,
                   borderTop:`2px solid ${INK_BG}` }}>
                   <span style={{ fontWeight:700, color:INK, fontSize:13.5 }}>
