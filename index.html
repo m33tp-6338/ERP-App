@@ -250,7 +250,7 @@
 <script type="text/babel" data-presets="react">
 const { useState, useEffect, useCallback, useMemo } = React;
 
-const APP_VERSION = "6.88";
+const APP_VERSION = "6.89";
 
 /* ---------- Google Drive backup ----------
    Paste your own OAuth Client ID below (from Google Cloud Console — see README.md,
@@ -278,6 +278,8 @@ const GOOGLE_DRIVE_APP_ID = "60621934527";
 
 /* Newest first. Add a block each time something changes. */
 const CHANGELOG = [
+  { v:"6.89", date:"2026-12-17", title:"Attach by settled date", items:[
+    "Payment Register → Attach → the date now picks expenses by their SETTLED date (Office Master's PAID ON) by default, so rows with no spend date - like the ₹689 Microsoft subscription settled 25-11 - show up on that day. Switch to \"Spent on\" for the spend date."]},
   { v:"6.88", date:"2026-12-17", title:"Office Master sync no longer loses repeated expenses", items:[
     "Fixed: Office Master rows that look alike - the monthly ₹689 Microsoft subscription, two ₹340 cancellation charges, dateless Miscellaneous rows - were merged into one app expense or wrongly \"corrected\" another one, so some never arrived. Exact matches are now settled first, and every repeated row is kept.",
     "Expenses → \"Not in Office Master\": every expense that didn't come from Office Master (typed in the app or left over), so stray ones are quick to find and delete.",
@@ -17112,6 +17114,7 @@ function RequisitionDetail({ req, vendors, reqs, setReqs, expenses, setExpenses,
   const [attQuery, setAttQuery] = useState("");
   const [attDate, setAttDate] = useState("");          // v6.87: one day only, "" = every date
   const [hideTaken, setHideTaken] = useState(true);    // v6.87: hide expenses already on another payment
+  const [attDateBy, setAttDateBy] = useState("settled"); // v6.89: expenses' day = settled (paid) date, or spent date
   const vendor = vendors.find(v => v.id === req.vendorId);
   const [askPayment, setAskPayment] = useState(false);
 
@@ -17280,7 +17283,10 @@ function RequisitionDetail({ req, vendors, reqs, setReqs, expenses, setExpenses,
         // v6.87: pick ONE day - the list then holds only that day's expenses
         // (or payments, by payment date), so a day can be ticked as a whole and
         // its total checked against the bill, instead of hunting a long list.
-        const onDay = (x) => !attDate || String((attachTab === "payments" ? (x.paymentDate || x.date) : x.date) || "") === attDate;
+        // v6.89: for expenses the day is the SETTLED (paid) date by default -
+        // Office Master's PAID ON - since many rows have no spend date at all.
+        const onDay = (x) => !attDate || String((attachTab === "payments" ? (x.paymentDate || x.date)
+          : (attDateBy === "settled" ? x.paidDate : x.date)) || "") === attDate;
         const takenElsewhere = (e) => attachTab !== "payments" && !!e.claimId && !(req.claimId && e.claimId === req.claimId);
         const inRange = (x) => onDay(x) && !(hideTaken && takenElsewhere(x));
         const list = (attachTab === "payments")
@@ -17563,6 +17569,17 @@ function RequisitionDetail({ req, vendors, reqs, setReqs, expenses, setExpenses,
                     </div>
                   );
                 })()}
+                {attachTab === "expenses" && (
+                  <div style={{ display:"flex", gap:6, marginBottom:8 }}>
+                    {[["settled","Settled on"],["spent","Spent on"]].map(([v,lbl]) => (
+                      <button key={v} onClick={() => setAttDateBy(v)}
+                        style={{ flex:1, padding:"8px 0", borderRadius:10, fontSize:12.5, fontWeight:700, cursor:"pointer",
+                          background: attDateBy===v ? INK_BG : SURFACE, color: attDateBy===v ? "#fff" : INK, border:`1px solid ${attDateBy===v ? INK_BG : SAND}` }}>
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+                )}
                 {attachTab === "expenses" && (
                   <label style={{ display:"flex", alignItems:"center", gap:8, fontSize:12.5, color:INK, marginBottom:10, cursor:"pointer" }}>
                     <input type="checkbox" checked={hideTaken} onChange={e => setHideTaken(e.target.checked)} style={{ width:17, height:17, accentColor:"var(--accent)" }} />
