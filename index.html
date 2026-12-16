@@ -250,7 +250,7 @@
 <script type="text/babel" data-presets="react">
 const { useState, useEffect, useCallback, useMemo } = React;
 
-const APP_VERSION = "6.86";
+const APP_VERSION = "6.87";
 
 /* ---------- Google Drive backup ----------
    Paste your own OAuth Client ID below (from Google Cloud Console — see README.md,
@@ -278,6 +278,10 @@ const GOOGLE_DRIVE_APP_ID = "60621934527";
 
 /* Newest first. Add a block each time something changes. */
 const CHANGELOG = [
+  { v:"6.87", date:"2026-12-17", title:"Attach a day's expenses at a time", items:[
+    "Payment Register → Attach: pick one date (‹ › step a day, or \"Payment day\") and the list shows only that day's expenses. Combine with Travel / Office / Site to get exactly one day of one kind.",
+    "Above the list: how many are free to attach and their total, with \"Tick all shown\" - so a day's slip can be matched to the rupee in one tap.",
+    "Expenses already on another payment are hidden by default (untick to see them again), and each type chip shows how many are left."]},
   { v:"6.86", date:"2026-12-16", title:"Cash paid for works", items:[
     "Cash & Card → \"Cash paid for works\": type Date, Site, Amount and Narration. Each entry counts in Site Summary, Monthly Statement and Spend Search like any other cash spend.",
     "Before adding, the app looks for the same amount within 3 days in Cash & Card (e.g. Cashbook JPS) and in paid payments, and asks first - so nothing is counted twice.",
@@ -17040,6 +17044,8 @@ function RequisitionDetail({ req, vendors, reqs, setReqs, expenses, setExpenses,
   const [attFrom, setAttFrom] = useState("");
   const [attTo, setAttTo] = useState("");
   const [attQuery, setAttQuery] = useState("");
+  const [attDate, setAttDate] = useState("");          // v6.87: one day only, "" = every date
+  const [hideTaken, setHideTaken] = useState(true);    // v6.87: hide expenses already on another payment
   const vendor = vendors.find(v => v.id === req.vendorId);
   const [askPayment, setAskPayment] = useState(false);
 
@@ -17205,7 +17211,12 @@ function RequisitionDetail({ req, vendors, reqs, setReqs, expenses, setExpenses,
         const EXP_TYPE_UNSET = "Not set";
         const types = [...new Set(allExp.map(e => e.expenseType).filter(Boolean))].sort();
         if (allExp.some(e => !e.expenseType)) types.push(EXP_TYPE_UNSET);
-        const inRange = () => true;
+        // v6.87: pick ONE day - the list then holds only that day's expenses
+        // (or payments, by payment date), so a day can be ticked as a whole and
+        // its total checked against the bill, instead of hunting a long list.
+        const onDay = (x) => !attDate || String((attachTab === "payments" ? (x.paymentDate || x.date) : x.date) || "") === attDate;
+        const takenElsewhere = (e) => attachTab !== "payments" && !!e.claimId && !(req.claimId && e.claimId === req.claimId);
+        const inRange = (x) => onDay(x) && !(hideTaken && takenElsewhere(x));
         const list = (attachTab === "payments")
           ? attachable
               .filter(inRange)
@@ -17470,6 +17481,29 @@ function RequisitionDetail({ req, vendors, reqs, setReqs, expenses, setExpenses,
                 <SearchBox value={attQuery} onChange={setAttQuery}
                   placeholder={attachTab === "payments" ? "Search date, payee, reference, amount" : "Search date, description, person, amount"} />
 
+                {(() => {
+                  const shift = (d) => { const base = attDate || todayStr(); const x = new Date(base + "T00:00:00"); x.setDate(x.getDate() + d);
+                    setAttDate(`${x.getFullYear()}-${String(x.getMonth()+1).padStart(2,"0")}-${String(x.getDate()).padStart(2,"0")}`); };
+                  const btn = { padding:"9px 11px", borderRadius:10, border:`1px solid ${SAND}`, background:SURFACE, color:INK, fontWeight:700, cursor:"pointer", flexShrink:0 };
+                  return (
+                    <div style={{ display:"flex", alignItems:"center", gap:6, marginBottom:8 }}>
+                      <button aria-label="Previous day" style={btn} onClick={() => shift(-1)}>‹</button>
+                      <input type="date" value={attDate} onChange={e => setAttDate(e.target.value)}
+                        style={{ ...inputStyle, flex:1, minWidth:0, padding:"8px 10px", fontSize:14 }} />
+                      <button aria-label="Next day" style={btn} onClick={() => shift(1)}>›</button>
+                      {attDate
+                        ? <button style={btn} onClick={() => setAttDate("")}>All dates</button>
+                        : <button style={btn} onClick={() => setAttDate(String(req.paymentDate || req.date || todayStr()).slice(0,10))}>Payment day</button>}
+                    </div>
+                  );
+                })()}
+                {attachTab === "expenses" && (
+                  <label style={{ display:"flex", alignItems:"center", gap:8, fontSize:12.5, color:INK, marginBottom:10, cursor:"pointer" }}>
+                    <input type="checkbox" checked={hideTaken} onChange={e => setHideTaken(e.target.checked)} style={{ width:17, height:17, accentColor:"var(--accent)" }} />
+                    Hide expenses already on another payment
+                  </label>
+                )}
+
                 {attachTab === "payments" && partnerPaid.length > 0 && (
                   <div style={{ display:"flex", gap:7, marginBottom:10 }}>
                     {[[false,`All payments (${payCandidates.length})`],[true,`Paid by a partner (${partnerPaid.length})`]].map(([v,lbl]) => {
@@ -17490,17 +17524,41 @@ function RequisitionDetail({ req, vendors, reqs, setReqs, expenses, setExpenses,
                   <div style={{ display:"flex", gap:7, marginBottom:10, overflowX:"auto", paddingBottom:4 }}>
                     {["All", ...types].map(t => {
                       const on = pickType === t;
+                      const cnt = attachable.filter(e => inRange(e) && (t === "All" || (t === EXP_TYPE_UNSET ? !e.expenseType : e.expenseType === t))).length;
+                      if (t !== "All" && !cnt && !on) return null;
                       return (
                         <button key={t} onClick={()=>setPickType(t)}
                           style={{ padding:"7px 12px", borderRadius:11, fontSize:12.5, fontWeight:600,
                             whiteSpace:"nowrap", cursor:"pointer",
                             background: on?INK_BG:SURFACE, color: on?"#fff":INK, border:`1px solid ${on?INK_BG:SAND}` }}>
-                          {t}
+                          {t} ({cnt})
                         </button>
                       );
                     })}
                   </div>
                 )}
+
+                {(() => {
+                  const free = list.filter(e => !takenElsewhere(e) && !(attachTab !== "payments" && req.claimId && e.claimId === req.claimId));
+                  const freeTotal = free.reduce((a,e)=>a+Number(e.amount||0), 0);
+                  const allOn = free.length > 0 && free.every(e => pick.has(e.id));
+                  return (
+                    <div style={{ display:"flex", alignItems:"center", justifyContent:"space-between", gap:8, margin:"0 0 8px", fontSize:12.5 }}>
+                      <span style={{ color:MUTED }}>
+                        {free.length} free to attach · <span className="num" style={{ color:INK, fontWeight:700 }}>₹{fmtINR(freeTotal)}</span>
+                        {(() => { const here = list.filter(e => attachTab !== "payments" && req.claimId && e.claimId === req.claimId).length;
+                                  const other = list.filter(takenElsewhere).length;
+                                  return (here ? ` · ${here} on this payment` : "") + (other ? ` · ${other} on other payments` : ""); })()}
+                      </span>
+                      {free.length > 0 && (
+                        <button onClick={() => setPick(prev => { const n = new Set(prev); free.forEach(e => allOn ? n.delete(e.id) : n.add(e.id)); return n; })}
+                          style={{ padding:"7px 12px", borderRadius:10, fontSize:12.5, fontWeight:700, cursor:"pointer", border:`1px solid ${INK_BG}`, background: allOn ? INK_BG : SURFACE, color: allOn ? "#fff" : INK }}>
+                          {allOn ? "Untick all shown" : "Tick all shown"}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 <div style={{ maxHeight:420, overflowY:"auto", border:`1px solid ${SAND}`, borderRadius:14 }}>
                   {list.map((e, idx) => {
