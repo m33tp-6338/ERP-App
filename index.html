@@ -250,7 +250,7 @@
 <script type="text/babel" data-presets="react">
 const { useState, useEffect, useCallback, useMemo } = React;
 
-const APP_VERSION = "6.87";
+const APP_VERSION = "6.88";
 
 /* ---------- Google Drive backup ----------
    Paste your own OAuth Client ID below (from Google Cloud Console — see README.md,
@@ -278,6 +278,9 @@ const GOOGLE_DRIVE_APP_ID = "60621934527";
 
 /* Newest first. Add a block each time something changes. */
 const CHANGELOG = [
+  { v:"6.88", date:"2026-12-17", title:"Office Master sync no longer loses repeated expenses", items:[
+    "Fixed: Office Master rows that look alike - the monthly ₹689 Microsoft subscription, two ₹340 cancellation charges, dateless Miscellaneous rows - were merged into one app expense or wrongly \"corrected\" another one, so some never arrived. Exact matches are now settled first, and every repeated row is kept.",
+    "Expenses → \"Not in Office Master\": every expense that didn't come from Office Master (typed in the app or left over), so stray ones are quick to find and delete."]},
   { v:"6.87", date:"2026-12-17", title:"Attach a day's expenses at a time", items:[
     "Payment Register → Attach: pick one date (‹ › step a day, or \"Payment day\") and the list shows only that day's expenses. Combine with Travel / Office / Site to get exactly one day of one kind.",
     "Above the list: how many are free to attach and their total, with \"Tick all shown\" - so a day's slip can be matched to the rupee in one tap.",
@@ -5050,9 +5053,17 @@ function ERPApp(){
 
     if (kind === "expenses") {
       // Mirrors ImportTab's own "expenses" row handling (see ImportTab.buildPreview).
-      const existingByKey = new Map((expenses||[]).map(e =>
-        [[e.date || e.periodText, String(e.paidBy||"").toLowerCase(), Number(e.amount||0),
-          String(e.description||"").toLowerCase(), String(e.subCategory||"").toLowerCase()].join("|"), e]));
+      // v6.88: a LIST per key, not one expense per key. Monthly repeats that
+      // look identical (same person, amount, description and sub-category -
+      // e.g. a Microsoft subscription, or two "Cancellation Charges" rows)
+      // used to collapse onto one app expense, so the others never arrived.
+      const existingByKey = new Map();
+      (expenses||[]).forEach(e => {
+        const key = [e.date || e.periodText, String(e.paidBy||"").toLowerCase(), Number(e.amount||0),
+          String(e.description||"").toLowerCase(), String(e.subCategory||"").toLowerCase()].join("|");
+        if (!existingByKey.has(key)) existingByKey.set(key, []);
+        existingByKey.get(key).push(e);
+      });
 
       // v6.50: an ID from an earlier export always wins, so a correction lands
       // on the right row. Below that, a row is also matched by Paid By +
@@ -5075,18 +5086,26 @@ function ERPApp(){
         String((nameAliases && nameAliases.length) ? resolveAliasName(e.paidBy, nameAliases) : (e.paidBy||"")).trim().toLowerCase(),
         Number(e.amount||0),
         String(e.description||"").trim().toLowerCase(), String(e.subCategory||"").trim().toLowerCase()].join("|");
-      const byCorrectionKey = new Map((expenses||[]).map(e => [correctionKeyOf(e), e]));
+      // v6.88: one LIST per correction key as well, for the same reason.
+      const byCorrectionKey = new Map();
+      (expenses||[]).forEach(e => { const ck = correctionKeyOf(e); if (!byCorrectionKey.has(ck)) byCorrectionKey.set(ck, []); byCorrectionKey.get(ck).push(e); });
       const usedExpense = new Set();
-      const seenKeys = new Set();
+      const seenKeys = new Map();   // key -> sourceId it was first seen in
       const toUpdate = [];
       // v6.63: every existing expense actually found in the sheet THIS sync
-      // (matched any way at all — by id, exact resync, correction key, or
-      // the name-correction soft match), regardless of whether anything
-      // needed patching. Used after this loop to find the opposite: an
-      // Office-Master-tagged expense that used to match something here and
-      // no longer does — see "no longer in Office Master" below.
+      // (matched any way at all), used below for "no longer in Office Master".
       const matchedThisSync = new Set();
 
+      // v6.88: matching now runs in TWO passes. Before, rows were matched one
+      // by one, so an earlier sheet row could "correct" (overwrite) an app
+      // expense through the looser Paid By + Amount + Sub-Category match
+      // while that expense's own exact row sat further down the sheet - the
+      // exact row then counted as a duplicate and a real expense was lost
+      // (e.g. a dateless ₹500 Miscellaneous row taking over "Cantonment Peon").
+      // Pass 1 settles every ID and exact match first; only rows still
+      // unmatched may use the looser matches, and only on expenses nobody
+      // has claimed.
+      const prepared = [];
       collected.forEach((c, i) => {
         const { out, problems } = mapRowGeneric(c.row, tpl, map);
         if (problems.length) { errors.push({ source:c.source, rowNum:i+2, why:`missing ${problems.join(", ")}` }); return; }
@@ -5116,94 +5135,74 @@ function ERPApp(){
         // one path that doesn't push `data:out` wholesale and needs it
         // handled explicitly.
         out.officeMasterSourceId = c.sourceId || "";
+        prepared.push({ c, i, out });
+      });
 
+      const keyOf = (out) => [out.date || out.periodText, String(out.paidBy||"").toLowerCase(), Number(out.amount||0),
+                               String(out.description||"").toLowerCase(), String(out.subCategory||"").toLowerCase()].join("|");
+      const rest = [];
+      prepared.forEach(({ c, i, out }) => {
         const idHit = out.id ? (expenses||[]).find(x => x.id === String(out.id).trim() && !usedExpense.has(x.id)) : null;
         if (idHit) { usedExpense.add(idHit.id); matchedThisSync.add(idHit.id); toUpdate.push({ existing:idHit, data:out, source:c.source }); return; }
-
-        const k = [out.date || out.periodText, String(out.paidBy||"").toLowerCase(), Number(out.amount||0),
-                   String(out.description||"").toLowerCase(), String(out.subCategory||"").toLowerCase()].join("|");
-        const exactHit = existingByKey.get(k);
+        const exactHit = (existingByKey.get(keyOf(out)) || []).find(x => !usedExpense.has(x.id));
         if (exactHit) {
+          usedExpense.add(exactHit.id);
           matchedThisSync.add(exactHit.id);
-          // v6.51: an exact re-sync normally means nothing changed, so it's
-          // silently skipped below as a duplicate — but if the app's copy has
-          // no Expense Type yet and this sync just worked one out from the
-          // Site column (see expenseTypeFromSite), that's still worth
-          // applying, so the Office/Travel backlog clears on an ordinary
-          // re-sync instead of needing every old row touched by hand. Only
-          // the Expense Type field is patched — nothing else on the row.
-          // v6.63: also backfills officeMasterSourceId on this exact match
-          // whenever it's missing or stale, so an expense synced before
-          // this version (or from a since-recreated source) still becomes
-          // eligible for the "no longer in the sheet" check below, without
-          // needing every old row touched by hand.
+          // v6.51/v6.63: an exact re-sync only patches a missing Expense Type
+          // and the source tag; nothing else on the row is touched.
           const needsTagBackfill = exactHit.officeMasterSourceId !== out.officeMasterSourceId;
           if ((!exactHit.expenseType && out.expenseType) || needsTagBackfill) {
-            if (!usedExpense.has(exactHit.id)) {
-              usedExpense.add(exactHit.id);
-              const patch = { officeMasterSourceId: out.officeMasterSourceId };
-              if (!exactHit.expenseType && out.expenseType) patch.expenseType = out.expenseType;
-              toUpdate.push({ existing:exactHit, data:patch, source:c.source });
-              return;
-            }
+            const patch = { officeMasterSourceId: out.officeMasterSourceId };
+            if (!exactHit.expenseType && out.expenseType) patch.expenseType = out.expenseType;
+            toUpdate.push({ existing:exactHit, data:patch, source:c.source });
+          } else {
+            duplicates.push({ data:out, source:c.source, why:"already in the app" });
           }
-          duplicates.push({ data:out, source:c.source, why:"already in the app" });
           return;
         }
+        rest.push({ c, i, out });
+      });
 
-        const corrHit = byCorrectionKey.get(correctionKeyOf(out));
-        if (corrHit && !usedExpense.has(corrHit.id)) {
-          usedExpense.add(corrHit.id);
-          matchedThisSync.add(corrHit.id);
+      rest.forEach(({ c, i, out }) => {
+        const k = keyOf(out);
+        // Same person + amount + description + sub-category, new date: a
+        // corrected row (v6.33/37 trade-off), only on an unclaimed expense.
+        const corrHit = (byCorrectionKey.get(correctionKeyOf(out)) || []).find(x => !usedExpense.has(x.id));
+        if (corrHit) {
+          usedExpense.add(corrHit.id); matchedThisSync.add(corrHit.id);
           toUpdate.push({ existing:corrHit, data:out, source:c.source });
           return;
         }
-
-        // v6.62: ImportTab's own "Import from Excel" has always had this
-        // fallback (see its own copy of this comment) for exactly the case
-        // reported — a Paid By spelling corrected in Office Master, with
-        // nothing else about the row changed. Live Sheet Sync never had the
-        // equivalent, so that same correction always landed here as a
-        // brand-new, duplicate expense instead. Matches on Date + Amount +
-        // Description alone, leaving Paid By and Sub-Category out of the key
-        // entirely, and — same safeguard as the Requisitions soft match
-        // above — only trusted when precisely ONE not-yet-used expense
-        // shares that key.
+        // v6.62: Paid By spelling corrected - Date + Amount + Description,
+        // trusted only when exactly ONE unclaimed expense shares it.
         const softKey = [out.date || out.periodText, Number(out.amount||0),
                           String(out.description||"").trim().toLowerCase()].join("|");
         const softCandidates = (expenses||[]).filter(e => !usedExpense.has(e.id) &&
           [e.date || e.periodText || "", Number(e.amount||0),
            String(e.description||"").trim().toLowerCase()].join("|") === softKey);
         if (softCandidates.length === 1) {
-          usedExpense.add(softCandidates[0].id);
-          matchedThisSync.add(softCandidates[0].id);
+          usedExpense.add(softCandidates[0].id); matchedThisSync.add(softCandidates[0].id);
           toUpdate.push({ existing:softCandidates[0], data:out, source:c.source });
           return;
         }
-
-        // v6.65: the exact key, the correction key, and the soft match just
-        // above ALL still require Description to match - so correcting the
-        // description itself (a travel/office label tidied up, e.g.
-        // "AMD BLR- DP" -> "AMD BLR- Dron Panchal") missed every one of
-        // them and always landed here as a brand-new duplicate instead of
-        // updating the row it was correcting. Last resort: Paid By
-        // (through nameAliases) + Amount + Sub-Category, with Description
-        // and Date both dropped - same ambiguity safeguard as above, only
-        // trusted when it leaves exactly ONE not-yet-used expense.
+        // v6.65: Description itself corrected - Paid By + Amount +
+        // Sub-Category, only when exactly ONE unclaimed expense is left.
         const softKeyNoDesc = [String(resolveAliasName(out.paidBy, nameAliases)||"").trim().toLowerCase(),
                                 Number(out.amount||0), String(out.subCategory||"").trim().toLowerCase()].join("|");
         const softNoDescCandidates = (expenses||[]).filter(e => !usedExpense.has(e.id) &&
           [String(resolveAliasName(e.paidBy, nameAliases)||"").trim().toLowerCase(),
            Number(e.amount||0), String(e.subCategory||"").trim().toLowerCase()].join("|") === softKeyNoDesc);
         if (softNoDescCandidates.length === 1) {
-          usedExpense.add(softNoDescCandidates[0].id);
-          matchedThisSync.add(softNoDescCandidates[0].id);
+          usedExpense.add(softNoDescCandidates[0].id); matchedThisSync.add(softNoDescCandidates[0].id);
           toUpdate.push({ existing:softNoDescCandidates[0], data:out, source:c.source });
           return;
         }
-
-        if (seenKeys.has(k)) { duplicates.push({ data:out, source:c.source, why:"repeated inside this sync" }); return; }
-        seenKeys.add(k);
+        // v6.88: two identical rows in the SAME sheet are two real expenses
+        // (e.g. "Cancellation Charges" ₹340 twice); the same row arriving from
+        // a DIFFERENT synced source is still treated as a repeat.
+        const seenIn = seenKeys.get(k);
+        if (seenIn !== undefined && seenIn !== (c.sourceId || "")) { duplicates.push({ data:out, source:c.source, why:"repeated inside this sync" }); return; }
+        if (seenIn === undefined) seenKeys.set(k, c.sourceId || "");
         toAdd.push({ data:out, source:c.source });
       });
 
@@ -16083,6 +16082,9 @@ function ExpensesTab({ expenses, setExpenses, reqs, setReqs, lists, setLists, sh
     const done = expenseSettled(e);
     if (view === "unclaimed" && done) return false;
     if (view === "claimed" && !done) return false;
+    // v6.88: expenses that did not come from Office Master (typed in the
+    // app, or left over) - settled or not - so stray ones are easy to find.
+    if (view === "notInSheet" && e.officeMasterSourceId) return false;
     if (personFilter !== "All" && e.paidBy !== personFilter) return false;
     if (!matches(query, dateTerms(e.date, e.paidDate), e.description, e.expenseType, e.category, e.subCategory, e.vendorName, e.site, e.paidBy, e.settledTo, e.claimRef, e.amount)) return false;
     return true;
@@ -16472,6 +16474,23 @@ function ExpensesTab({ expenses, setExpenses, reqs, setReqs, lists, setLists, sh
           Settled ({expenses.length - unclaimed.length})
         </button>
       </div>
+      {(() => {
+        const n = expenses.filter(e => !e.officeMasterSourceId).length;
+        if (!n && view !== "notInSheet") return null;
+        const on = view === "notInSheet";
+        return (
+          <button onClick={()=>{ setView(on ? "unclaimed" : "notInSheet"); setSelected(new Set()); }}
+            style={{ width:"100%", padding:"9px 0", borderRadius:12, fontSize:13.5, fontWeight:600, cursor:"pointer", marginBottom:10,
+              background: on?INK_BG:"var(--x-fff)", color: on?"#fff":INK, border:`1px solid ${on?INK_BG:SAND}` }}>
+            Not in Office Master ({n})
+          </button>
+        );
+      })()}
+      {view === "notInSheet" && (
+        <div style={{ fontSize:12.5, color:MUTED, lineHeight:1.5, marginBottom:10 }}>
+          Typed in the app or left over - none of these came from Office Master. Delete any you don't need; one attached to a repayment (it shows the PR number) lowers that repayment's covered total when deleted.
+        </div>
+      )}
 
       {people.length > 1 && (
         <div style={{ display:"flex", gap:8, marginBottom:12, overflowX:"auto", paddingBottom:4 }}>
