@@ -280,7 +280,7 @@ const GOOGLE_DRIVE_APP_ID = "60621934527";
 const CHANGELOG = [
   { v:"6.86", date:"2026-12-16", title:"Cash paid for works", items:[
     "Cash & Card → \"Cash paid for works\": type Date, Site, Amount and Narration. Each entry counts in Site Summary, Monthly Statement and Spend Search like any other cash spend.",
-    "Before adding, the app looks for the same amount within 3 days at that site in Cash & Card (e.g. Cashbook JPS) and in paid payments, and asks first - so nothing is counted twice.",
+    "Before adding, the app looks for the same amount within 3 days in Cash & Card (e.g. Cashbook JPS) and in paid payments, and asks first - so nothing is counted twice.",
     "Tap an entry to edit it; ✕ deletes it. Totals per site sit at the top."]},
   { v:"6.85", date:"2026-12-15", title:"See every expense attached to a repayment", items:[
     "Payment Register → a repayment's \"Expenses covered by this payment\" now lists every attached expense (it stopped at 12), newest first, with the count on top. Each one has its own Detach button, so a wrong one can be removed straight from the full list.",
@@ -12579,8 +12579,8 @@ function DieselLogMachineForm({ v: initial, onCancel, onSave }){
 // v6.86: cash paid for works, typed straight in - Date, Site, Amount,
 // Narration. Saved as a cash "Spend" (no card, source "works"), so it counts
 // in Site Summary, Monthly Statement and Spend Search like every other cash
-// spend. Before saving, it looks for the same amount within 3 days at that
-// site in Cash & Card (e.g. Cashbook JPS) and in paid payments, and asks
+// spend. Before saving, it looks for the same amount within 3 days - at any
+// site, since Cashbook JPS rows are filed under their own name - in Cash & Card (e.g. Cashbook JPS) and in paid payments, and asks
 // first, so one payment isn't counted twice.
 const WORKS_CASH_CATEGORY = "Works - Cash";
 function WorksCashPanel({ cashTxns, setCashTxns, reqs, lists, showToast }){
@@ -12598,19 +12598,18 @@ function WorksCashPanel({ cashTxns, setCashTxns, reqs, lists, showToast }){
   }, [works]);
   const total = works.reduce((a,t) => a + (Number(t.amount)||0), 0);
   const dayDiff = (a, b) => Math.abs((new Date(a+"T00:00:00") - new Date(b+"T00:00:00")) / 86400000);
-  const sameSite = (a, b) => !a || !b || String(a).trim().toLowerCase() === String(b).trim().toLowerCase();
 
   function findDupes(f){
     const amt = Math.round(Number(f.amount) * 100);
     const hits = [];
     (cashTxns||[]).forEach(t => {
       if (t.id === f.id || t.type !== "Spend" || !t.date) return;
-      if (Math.round(Number(t.amount||0)*100) === amt && dayDiff(t.date, f.date) <= 3 && sameSite(t.site, f.site))
+      if (Math.round(Number(t.amount||0)*100) === amt && dayDiff(t.date, f.date) <= 3)
         hits.push(`Cash & Card · ${fmtDate(t.date)} · ₹${fmtINR(t.amount)} · ${t.description || t.vendorName || t.category || "no note"}`);
     });
     (reqs||[]).forEach(r => {
       const d = r.paymentDate || ""; if (!d) return;
-      if (Math.round(reqAmt(r)*100) === amt && dayDiff(d, f.date) <= 3 && sameSite(r.site, f.site))
+      if (Math.round(reqAmt(r)*100) === amt && dayDiff(d, f.date) <= 3)
         hits.push(`Payment ${r.refNo || ""} · ${fmtDate(d)} · ₹${fmtINR(reqAmt(r))} · ${r.name || ""}`);
     });
     return hits;
