@@ -250,7 +250,7 @@
 <script type="text/babel" data-presets="react">
 const { useState, useEffect, useCallback, useMemo } = React;
 
-const APP_VERSION = "6.89";
+const APP_VERSION = "6.90";
 
 /* ---------- Google Drive backup ----------
    Paste your own OAuth Client ID below (from Google Cloud Console — see README.md,
@@ -278,6 +278,9 @@ const GOOGLE_DRIVE_APP_ID = "60621934527";
 
 /* Newest first. Add a block each time something changes. */
 const CHANGELOG = [
+  { v:"6.90", date:"2026-12-17", title:"TDS on the payment requisition", items:[
+    "New / edit requisition → \"TDS to deduct\": type the TDS, or tap 1%, 2% or 10% of the Amount. The form shows the Amount after TDS. Amount stays the billed figure.",
+    "Pending lists, totals and exports count the Amount after TDS; marking it paid starts from that net figure, and a requisition saved straight as Paid records the net as the amount paid."]},
   { v:"6.89", date:"2026-12-17", title:"Attach by settled date", items:[
     "Payment Register → Attach → the date now picks expenses by their SETTLED date (Office Master's PAID ON) by default, so rows with no spend date - like the ₹689 Microsoft subscription settled 25-11 - show up on that day. Switch to \"Spent on\" for the spend date."]},
   { v:"6.88", date:"2026-12-17", title:"Office Master sync no longer loses repeated expenses", items:[
@@ -2446,13 +2449,16 @@ function buildPaymentListWorkbook(){
     .map(r => ({
       "Ref No.":r.refNo||"", Date:fmtDate(r.date), Site:r.site||"",
       Category:r.category||"", "Sub Category":r.subCategory||"", Name:r.name||"",
-      Amount:Number(r.amount)||0, Description:r.description||"",
+      Amount:Number(r.amount)||0,
+      "Amount After TDS": reqAmt(r),                                   // v6.90: what actually went out
+      "TDS": Number(r.tdsAmount||0) > 0 ? Number(r.tdsAmount) : "",
+      Description:r.description||"",
       "Paid On": fmtDate(r.paymentDate),
       "Payment Mode":r.paymentMode||"",
       "A/c No.":r.accNo||"", "IFSC Code":r.ifsc||"",
     }));
   const ws = XLSX.utils.json_to_sheet(data);
-  ws["!cols"] = [{wch:16},{wch:12},{wch:16},{wch:14},{wch:14},{wch:22},{wch:12},{wch:28},{wch:14},{wch:14},{wch:18},{wch:14}];
+  ws["!cols"] = [{wch:16},{wch:12},{wch:16},{wch:14},{wch:14},{wch:22},{wch:12},{wch:14},{wch:10},{wch:28},{wch:14},{wch:14},{wch:18},{wch:14}];
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, "Payment List");
   return wb;
@@ -8503,6 +8509,9 @@ function RequisitionForm({ vendors, setVendors, reqs, setReqs, expenses, setExpe
     if (!form.site.trim()) return showToast("Please enter a site","error");
     if (!form.name.trim()) return showToast("Please select or enter a vendor name","error");
     if (!form.amount || Number(form.amount)<=0) return showToast("Enter a valid amount","error");
+    // v6.90: TDS entered on the form - must be less than the billed Amount.
+    const tdsN = Number(form.tdsAmount || 0);
+    if (form.tdsAmount !== "" && form.tdsAmount != null && (tdsN < 0 || tdsN >= Number(form.amount))) return showToast("TDS must be less than the Amount","error");
     if (form.paymentStatus === "Paid" && !form.paymentDate) return showToast("Enter the payment date","error");
     if (form.paymentStatus === "Paid" && !form.paymentMode) return showToast("Choose the payment mode","error");
     const promoted = setVendors ? promoteSalaryLedgers(vendors, [form]) : null;
@@ -8510,6 +8519,12 @@ function RequisitionForm({ vendors, setVendors, reqs, setReqs, expenses, setExpe
       setVendors(promoted.vendors);
       showToast(`${promoted.names.join(", ")} set as Employee`);
     }
+    // v6.90: a payment saved as Paid with TDS was paid net of it, unless an
+    // Amount After TDS is already on record.
+    if (tdsN > 0 && form.paymentStatus === "Paid" && (form.paidAmount === "" || form.paidAmount == null)) {
+      form.paidAmount = Math.round((Number(form.amount) - tdsN) * 100) / 100;
+    }
+    if (!(tdsN > 0)) form.tdsAmount = "";
     if (!editItem) {
       const clash = reqs.filter(r => duplicateKeyOf(r) === duplicateKeyOf(form));
       if (clash.length && !confirm(
@@ -8824,6 +8839,31 @@ function RequisitionForm({ vendors, setVendors, reqs, setReqs, expenses, setExpe
         <Field label="IFSC Code (editable)">
           <input style={inputStyle} value={form.ifsc} onChange={e=>set("ifsc", e.target.value.toUpperCase())} />
         </Field>
+        {/* v6.90: TDS to deduct. Amount stays the billed figure; the party is
+            paid Amount minus TDS, and that net is what counts as paid. */}
+        {!linked.size && (() => {
+          const billed = Number(form.amount || 0);
+          const t = Number(form.tdsAmount || 0);
+          const bad = form.tdsAmount !== "" && form.tdsAmount != null && billed > 0 && (t < 0 || t >= billed);
+          const pct = (p) => set("tdsAmount", billed > 0 ? String(Math.round(billed * p) / 100) : "");
+          const chip = { padding:"7px 12px", borderRadius:10, border:`1px solid ${SAND}`, background:SURFACE, color:INK, fontWeight:700, fontSize:13, cursor:"pointer" };
+          return (
+            <Field label="TDS to deduct (optional)" hint="Amount above stays the billed figure. The party is paid Amount minus TDS.">
+              <div style={{ display:"flex", gap:8, alignItems:"center" }}>
+                <input type="number" inputMode="decimal" style={{ ...inputStyle, flex:1, minWidth:0 }} value={form.tdsAmount || ""}
+                  onChange={e=>set("tdsAmount", e.target.value)} placeholder="₹ 0" />
+                {[1,2,10].map(p => <button key={p} type="button" style={chip} onClick={() => pct(p)}>{p}%</button>)}
+              </div>
+              {billed > 0 && t > 0 && !bad && (
+                <div style={{ fontSize:13, color:INK, marginTop:8 }}>
+                  Amount after TDS: <span className="num" style={{ fontWeight:800 }}>₹{fmtINR(Math.round((billed - t) * 100) / 100)}</span>
+                  <span style={{ color:MUTED }}> · TDS ₹{fmtINR(t)} ({Math.round(t / billed * 10000) / 100}%)</span>
+                </div>
+              )}
+              {bad && <div style={{ fontSize:12.5, color:RED, marginTop:6 }}>TDS must be less than the Amount.</div>}
+            </Field>
+          );
+        })()}
         <Field label="Description">
           <textarea style={{...inputStyle, resize:"vertical"}} rows={3} value={form.description} onChange={e=>set("description",e.target.value)} placeholder="What is this payment for?" />
         </Field>
@@ -8950,7 +8990,8 @@ function ExportTab({ reqs, setReqs, vendors, setVendors, lists, setLists, expens
       Name:r.name, Amount:Number(r.amount)||0, Description:r.description,
       "Payment Status":r.paymentStatus, "A/c No.":r.accNo, "IFSC Code":r.ifsc,
       "Payment Date":fmtDate(r.paymentDate), "Payment Mode":r.paymentMode||"",
-      "Amount After TDS": r.paidAmount !== "" && r.paidAmount != null ? Number(r.paidAmount)||0 : "",
+      "Amount After TDS": r.paidAmount !== "" && r.paidAmount != null ? Number(r.paidAmount)||0
+        : (Number(r.tdsAmount||0) > 0 && Number(r.tdsAmount) < Number(r.amount||0) ? Math.round((Number(r.amount) - Number(r.tdsAmount)) * 100) / 100 : ""),
       "TDS Deducted": r.tdsAmount ? Number(r.tdsAmount)||0 : "",
     }));
     const ws = XLSX.utils.json_to_sheet(data);
@@ -10284,7 +10325,9 @@ function PaymentDetailsModal({ req, onCancel, onSave }){
   const [mode, setMode] = useState(req.paymentMode || "");
   const [paid, setPaid] = useState(
     req.paidAmount === "" || req.paidAmount === undefined || req.paidAmount === null
-      ? String(req.amount || "") : String(req.paidAmount));
+      ? String((Number(req.tdsAmount||0) > 0 && Number(req.tdsAmount) < Number(req.amount||0))   // v6.90: net of TDS raised on the requisition
+          ? Math.round((Number(req.amount) - Number(req.tdsAmount)) * 100) / 100 : (req.amount || ""))
+      : String(req.paidAmount));
   // v6.55: lets a payment recorded net of TDS right here (not only one
   // brought in via Excel/Sheets sync) say so, instead of silently showing
   // the withheld amount as "still unpaid" below.
@@ -23026,7 +23069,8 @@ function exportEverything({ vendors, reqs, recurring, expenses, cashTxns, cards,
     Description:r.description||"",
     "Payment Status": isInRegister(r) ? fmtDate(r.paymentDate) : (r.paymentStatus||"Pending"),
     "Payment Mode":r.paymentMode||"", "A/c No.":r.accNo||"", "IFSC Code":r.ifsc||"",
-    "Amount After TDS": r.paidAmount !== "" && r.paidAmount != null ? Number(r.paidAmount)||0 : "",
+    "Amount After TDS": r.paidAmount !== "" && r.paidAmount != null ? Number(r.paidAmount)||0
+      : (Number(r.tdsAmount||0) > 0 && Number(r.tdsAmount) < Number(r.amount||0) ? Math.round((Number(r.amount) - Number(r.tdsAmount)) * 100) / 100 : ""),
     "TDS Deducted": r.tdsAmount ? Number(r.tdsAmount)||0 : "",
   })), [{wch:14},{wch:16},{wch:12},{wch:14},{wch:14},{wch:14},{wch:24},{wch:12},{wch:28},{wch:15},{wch:13},{wch:20},{wch:14},{wch:16},{wch:14}]);
 
