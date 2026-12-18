@@ -250,7 +250,7 @@
 <script type="text/babel" data-presets="react">
 const { useState, useEffect, useCallback, useMemo } = React;
 
-const APP_VERSION = "6.91";
+const APP_VERSION = "6.92";
 
 /* ---------- Google Drive backup ----------
    Paste your own OAuth Client ID below (from Google Cloud Console — see README.md,
@@ -278,6 +278,10 @@ const GOOGLE_DRIVE_APP_ID = "60621934527";
 
 /* Newest first. Add a block each time something changes. */
 const CHANGELOG = [
+  { v:"6.92", date:"2026-12-18", title:"Rename several payments at once", items:[
+    "Payment Register → select payments → options → \"Change name\": give them all one name (pick a ledger name or type one). Each is linked to that ledger, at its own site when there are several.",
+    "When every payment under an old spelling is renamed, the old spelling is remembered for Sheets sync, so Payment to be done / Master rows with the old name are matched instead of added again.",
+    "Fixed: after a rename (here or by renaming a ledger), the next sync no longer changes the payments back to the sheet's old spelling, and new sheet rows under the old spelling come in with the new name."]},
   { v:"6.91", date:"2026-12-18", title:"Description counts when spotting duplicates", items:[
     "Payment to be done / Master sync: two payments with the same Date, Site, Name and Amount but different Descriptions (e.g. FASTag recharges for two cars) are now both brought in, instead of the second being skipped as a duplicate.",
     "A changed Description on an existing row still updates that row rather than adding a new one - an existing payment can only be matched once per sync.",
@@ -5660,7 +5664,10 @@ function ERPApp(){
 
           const fieldPatch = {};
           CORRECTABLE_FIELDS.forEach(f => {
-            const v = out[f];
+            // v6.92: a name renamed in the app (ledger rename, or Change name
+            // in Payment Register) is remembered as an alias; the sheet's old
+            // spelling must not rename the payment back on the next sync.
+            const v = f === "name" ? resolveAliasName(out[f], nameAliases) : out[f];
             if (v !== "" && v !== undefined && v !== null && String(v) !== String(existing[f] ?? "")) fieldPatch[f] = v;
           });
           // v6.67: backfill reqSyncSourceId whenever it's missing or stale, so a
@@ -5714,6 +5721,8 @@ function ERPApp(){
         }
         if (seenKeys.has(k)) { duplicates.push({ data:out, source:c.source, why:"repeated inside this sync" }); return; }
         seenKeys.add(k);
+        // v6.92: a new row under an old (aliased) spelling comes in with the corrected name.
+        if (nameAliases && nameAliases.length && out.name) out.name = resolveAliasName(out.name, nameAliases);
 
         if (out.paymentStatus === "Paid") {
           const nameMatches = activeRecurring.filter(r =>
@@ -6819,7 +6828,7 @@ function ERPApp(){
         {tab==="sheets" && <SheetSyncTab settings={settings} setSettings={setSettings} sheets={sheets} setSheets={setSheets} reqs={reqs} setReqs={setReqs} vendors={vendors} setVendors={setVendors} lists={lists} setLists={setLists} showToast={showToast} goTo={navigate} expenses={expenses} setExpenses={setExpenses} recurring={recurring} setRecurring={setRecurring} sync={syncProps} busy={sheetSyncBusy} previewQueue={sheetPreviewQueue} syncSheets={syncSheets} testConnection={testConnection} applyPreview={applyPreview} dismissPreview={()=>setSheetPreviewQueue(q=>q.slice(1))} pushAllEligiblePaidToMaster={pushAllEligiblePaidToMaster} masterPushBusy={masterPushBusy} isMasterEligible={isMasterEligible} skip={sheetSkip} setSkip={setSheetSkip} nameAliases={nameAliases} setNameAliases={setNameAliases} cards={cards} />}
         {tab==="expenses" && <ExpensesTab expenses={expenses} setExpenses={setExpenses} reqs={reqs} setReqs={setReqs} lists={lists} setLists={setLists} showToast={showToast} goTo={navigate} openImport={openImport} />}
         {tab==="receivables" && <ReceivablesTab reqs={reqs} setReqs={setReqs} showToast={showToast} goTo={navigate} />}
-        {tab==="payments" && <PaymentRegisterTab reqs={reqs} setReqs={setReqs} vendors={vendors} expenses={expenses} setExpenses={setExpenses} cashTxns={cashTxns} cards={cards} lists={lists} setLists={setLists} showToast={showToast} goTo={navigate} sync={syncProps} recurring={recurring} setRecurring={setRecurring} />}
+        {tab==="payments" && <PaymentRegisterTab nameAliases={nameAliases} setNameAliases={setNameAliases} reqs={reqs} setReqs={setReqs} vendors={vendors} expenses={expenses} setExpenses={setExpenses} cashTxns={cashTxns} cards={cards} lists={lists} setLists={setLists} showToast={showToast} goTo={navigate} sync={syncProps} recurring={recurring} setRecurring={setRecurring} />}
         {tab==="company" && <CompanyTab company={company} setCompany={setCompany} showToast={showToast} />}
         {tab==="settings" && <SettingsTab settings={settings} setSettings={setSettings} vendors={vendors} reqs={reqs} recurring={recurring} expenses={expenses} sheets={sheets} cashTxns={cashTxns} cards={cards} machines={machines} diesel={diesel} utilities={utilities} lists={lists} setLists={setLists} showToast={showToast} sync={syncProps} goTo={navigate} nameAliases={nameAliases} dismissedIssues={dismissedIssues} />}
         </div>
@@ -21026,7 +21035,91 @@ function DirectPaymentForm({ f, setF, vendors, lists, setLists, onCancel, onSave
   );
 }
 
-function PaymentRegisterTab({ reqs, setReqs, vendors, expenses, setExpenses, cashTxns, cards, lists, setLists, showToast, goTo, sync, recurring, setRecurring }){
+// v6.92: give several selected payments one name. Each payment is linked to
+// the ledger of that name (one at its own site first, when there are
+// several). When EVERY payment under an old spelling is being renamed, the
+// old spelling is also saved as an alias, so the next Sheets sync reads the
+// old name in Payment to be done / Master as the new one instead of adding
+// the payment again. When only some are renamed, no alias is saved (the old
+// name may still be a different person) - fix the name in the sheet too.
+function BulkRenameModal({ rows, reqs, setReqs, vendors, nameAliases, setNameAliases, showToast, onClose, onDone }){
+  const counts = useMemo(() => {
+    const m = new Map();
+    rows.forEach(r => { const n = String(r.name||"").trim() || "(no name)"; m.set(n, (m.get(n)||0) + 1); });
+    return [...m.entries()].sort((a,b) => b[1]-a[1]);
+  }, [rows]);
+  const [name, setName] = useState(counts.length ? (counts[0][0] === "(no name)" ? "" : counts[0][0]) : "");
+  const ledgerNames = useMemo(() => [...new Set((vendors||[]).map(v => String(v.name||"").trim()).filter(Boolean))].sort((a,b)=>a.localeCompare(b)), [vendors]);
+  const target = String(name||"").replace(/\s+/g," ").trim();
+  const ids = new Set(rows.map(r => r.id));
+  // Exact spelling (case/space aside) - "A. Kalappan" and "A Kalappan" are different to the sync.
+  const sameSpell = (a, b) => String(a||"").replace(/\s+/g," ").trim().toLowerCase() === String(b||"").replace(/\s+/g," ").trim().toLowerCase();
+  const fullyRenamed = counts.map(([n]) => n).filter(n => n !== "(no name)" && !sameSpell(n, target)
+    && !(reqs||[]).some(r => !ids.has(r.id) && sameSpell(r.name, n)));
+  const partly = counts.map(([n]) => n).filter(n => n !== "(no name)" && !sameSpell(n, target) && !fullyRenamed.includes(n));
+  const ledgersOfTarget = (vendors||[]).filter(v => normKey(v.name) === normKey(target));
+
+  function apply(){
+    if (!target) { showToast("Type the name", "error"); return; }
+    const pickLedger = (r) => {
+      if (!ledgersOfTarget.length) return "";
+      const atSite = ledgersOfTarget.filter(v => (v.sites||[]).some(x => normKey(x) === normKey(r.site)));
+      return (atSite[0] || ledgersOfTarget[0]).id;
+    };
+    setReqs((reqs||[]).map(r => ids.has(r.id) ? { ...r, name: target, vendorId: pickLedger(r) } : r));
+    if (setNameAliases && fullyRenamed.length) {
+      const keep = (nameAliases||[]).filter(a => !fullyRenamed.some(n => normKey(a.from) === normKey(n)))
+        .map(a => fullyRenamed.some(n => normKey(a.to) === normKey(n)) ? { ...a, to: target } : a);
+      setNameAliases([...keep, ...fullyRenamed.map(n => ({ id: uid(), from: n, to: target }))]);
+    }
+    showToast(`${rows.length} payment(s) renamed to ${target}`);
+    onDone();
+  }
+
+  return ReactDOM.createPortal(
+    <div onClick={onClose} className="erp-overlay"
+      style={{ position:"fixed", inset:0, zIndex:95, background:"rgba(11,18,32,0.55)", display:"flex", alignItems:"flex-end", justifyContent:"center" }}>
+      <div onClick={e=>e.stopPropagation()} className="erp-sheet"
+        style={{ width:"100%", maxWidth:520, maxHeight:"88vh", overflowY:"auto", background:SURFACE, borderRadius:"24px 24px 0 0", padding:"22px 20px 26px", boxShadow:SHADOW_LG }}>
+        <div style={{ width:40, height:4, borderRadius:99, background:SAND, margin:"0 auto 16px" }} />
+        <div style={{ fontSize:17, fontWeight:700, color:INK }}>Change name of {rows.length} payment(s)</div>
+        <div style={{ fontSize:12.5, color:MUTED, marginTop:6, lineHeight:1.6 }}>
+          Now named: {counts.map(([n,c]) => `${n} (${c})`).join(" · ")}
+        </div>
+        <div style={{ display:"flex", flexWrap:"wrap", gap:6, marginTop:10 }}>
+          {counts.filter(([n]) => n !== "(no name)").slice(0, 6).map(([n]) => (
+            <button key={n} type="button" onClick={() => setName(n)}
+              style={{ padding:"7px 11px", borderRadius:10, fontSize:12.5, fontWeight:600, cursor:"pointer",
+                background: normKey(n)===normKey(target) ? INK_BG : "var(--x-f1f4f9)", color: normKey(n)===normKey(target) ? "#fff" : INK, border:`1px solid ${SAND}` }}>
+              Use “{n}”
+            </button>
+          ))}
+        </div>
+        <div style={{ marginTop:14 }}>
+          <Field label="New name for all of them" required>
+            <input list="bulk-rename-ledgers" style={inputStyle} value={name} onChange={e=>setName(e.target.value)} placeholder="Name as per Government ID" />
+            <datalist id="bulk-rename-ledgers">{ledgerNames.map(n => <option key={n} value={n} />)}</datalist>
+          </Field>
+        </div>
+        {target && (
+          <div style={{ fontSize:12.5, color:INK, lineHeight:1.6, background:"var(--x-f1f4f9)", borderRadius:12, padding:"10px 12px", marginBottom:12 }}>
+            {ledgersOfTarget.length
+              ? <div>Linked to the ledger “{ledgersOfTarget[0].name}”{ledgersOfTarget.length > 1 ? ` (${ledgersOfTarget.length} ledgers share this name - the one at each payment's site is used)` : ""}.</div>
+              : <div>No ledger has this name yet - the payments keep the name only.</div>}
+            {fullyRenamed.length > 0 && <div style={{ marginTop:4 }}>The next Sheets sync will read {fullyRenamed.map(n => `“${n}”`).join(", ")} as “{target}”.</div>}
+            {partly.length > 0 && <div style={{ marginTop:4, color:RED }}>Other payments are still named {partly.map(n => `“${n}”`).join(", ")}, so those names are not changed for the sync. Correct these rows in the Excel too, or the next sync may bring them back under the old name.</div>}
+          </div>
+        )}
+        <div style={{ display:"flex", gap:10 }}>
+          <button onClick={onClose} style={{ flex:1, padding:"13px", borderRadius:14, border:"none", background:SAND, color:INK, fontWeight:700, cursor:"pointer" }}>Cancel</button>
+          <button onClick={apply} style={{ flex:2, padding:"13px", borderRadius:14, border:"none", background:GRAD, color:"#fff", fontWeight:700, cursor:"pointer" }}>Rename {rows.length}</button>
+        </div>
+      </div>
+    </div>, document.body
+  );
+}
+
+function PaymentRegisterTab({ nameAliases, setNameAliases, reqs, setReqs, vendors, expenses, setExpenses, cashTxns, cards, lists, setLists, showToast, goTo, sync, recurring, setRecurring }){
   const [month, setMonth] = useState("all");
   const [site, setSite] = useState("all");
   const [preview, setPreview] = useState(null);
@@ -21039,6 +21132,7 @@ function PaymentRegisterTab({ reqs, setReqs, vendors, expenses, setExpenses, cas
   const [selected, setSelected] = useState(new Set());
   const [bulkOpen, setBulkOpen] = useState(false);
   const [bulkPayOpen, setBulkPayOpen] = useState(false);
+  const [bulkRenameOpen, setBulkRenameOpen] = useState(false);   // v6.92
   const [query, setQuery] = useState("");
   const [adding, setAdding] = useState(null);
   const [openReq, setOpenReq] = useState(null);
@@ -21646,6 +21740,9 @@ function PaymentRegisterTab({ reqs, setReqs, vendors, expenses, setExpenses, cas
             <React.Fragment>
               <BulkBar count={selected.size} subtitle={`Total ₹${fmtINR(total)}`}
                 onOptions={()=>setBulkOpen(true)} />
+              {bulkRenameOpen && <BulkRenameModal rows={rows} reqs={reqs} setReqs={setReqs} vendors={vendors}
+                nameAliases={nameAliases} setNameAliases={setNameAliases} showToast={showToast}
+                onClose={()=>setBulkRenameOpen(false)} onDone={()=>{ setBulkRenameOpen(false); setSelected(new Set()); }} />}
               {bulkOpen && (
                 <ActionSheet
                   title={`${selected.size} requisition(s) selected`}
@@ -21653,6 +21750,7 @@ function PaymentRegisterTab({ reqs, setReqs, vendors, expenses, setExpenses, cas
                   onClose={()=>setBulkOpen(false)}
                   actions={[
                     { label:"Register Payment", icon:"check", onPress: ()=>{ setBulkOpen(false); setBulkPayOpen(true); } },
+                    { label:"Change name", icon:"edit", onPress: ()=>{ setBulkOpen(false); setBulkRenameOpen(true); } },
                     { label:"Export to Excel", icon:"download", onPress: exportSelectedRows },
                     { label:"Clear selection", icon:"close", onPress: ()=>setSelected(new Set()) },
                     { label:`Delete all ${selected.size}`, icon:"trash", danger:true, onPress: deleteSelected },
@@ -22111,12 +22209,16 @@ function PaymentRegisterTab({ reqs, setReqs, vendors, expenses, setExpenses, cas
           <React.Fragment>
             <BulkBar count={selected.size} subtitle={`Total ₹${fmtINR(total)}`}
               onOptions={()=>setBulkOpen(true)} />
+            {bulkRenameOpen && <BulkRenameModal rows={rows} reqs={reqs} setReqs={setReqs} vendors={vendors}
+              nameAliases={nameAliases} setNameAliases={setNameAliases} showToast={showToast}
+              onClose={()=>setBulkRenameOpen(false)} onDone={()=>{ setBulkRenameOpen(false); setSelected(new Set()); }} />}
             {bulkOpen && (
               <ActionSheet
                 title={`${selected.size} payment(s) selected`}
                 subtitle={`Total ₹${fmtINR(total)}`}
                 onClose={()=>setBulkOpen(false)}
                 actions={[
+                  { label:"Change name", icon:"edit", onPress: ()=>{ setBulkOpen(false); setBulkRenameOpen(true); } },
                   { label:"Export to Excel", icon:"download", onPress: exportSelectedRows },
                   { label:"Clear selection", icon:"close", onPress: ()=>setSelected(new Set()) },
                   { label:`Delete all ${selected.size}`, icon:"trash", danger:true, onPress: deleteSelected },
