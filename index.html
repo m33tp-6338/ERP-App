@@ -250,7 +250,7 @@
 <script type="text/babel" data-presets="react">
 const { useState, useEffect, useCallback, useMemo } = React;
 
-const APP_VERSION = "6.90";
+const APP_VERSION = "6.91";
 
 /* ---------- Google Drive backup ----------
    Paste your own OAuth Client ID below (from Google Cloud Console — see README.md,
@@ -278,6 +278,10 @@ const GOOGLE_DRIVE_APP_ID = "60621934527";
 
 /* Newest first. Add a block each time something changes. */
 const CHANGELOG = [
+  { v:"6.91", date:"2026-12-18", title:"Description counts when spotting duplicates", items:[
+    "Payment to be done / Master sync: two payments with the same Date, Site, Name and Amount but different Descriptions (e.g. FASTag recharges for two cars) are now both brought in, instead of the second being skipped as a duplicate.",
+    "A changed Description on an existing row still updates that row rather than adding a new one - an existing payment can only be matched once per sync.",
+    "Adding a requisition by hand only warns \"looks like a payment you already have\" when the Description is the same too."]},
   { v:"6.90", date:"2026-12-17", title:"TDS on the payment requisition", items:[
     "New / edit requisition → \"TDS to deduct\": type the TDS, or tap 1%, 2% or 10% of the Amount. The form shows the Amount after TDS. Amount stays the billed figure.",
     "Pending lists, totals and exports count the Amount after TDS; marking it paid starts from that net figure, and a requisition saved straight as Paid records the net as the amount paid."]},
@@ -1969,8 +1973,10 @@ function nextRefNo(reqs, dateStr){
 // Two entries that share a date, payee and amount are almost always the same
 // payment entered twice.
 function duplicateKeyOf(r){
+  // v6.91: Description included - two FASTag recharges on one day differ only there.
   return [r.date||"", String(r.site||"").trim().toLowerCase(),
-          String(r.name||"").trim().toLowerCase(), Number(r.amount||0)].join("|");
+          String(r.name||"").trim().toLowerCase(), Number(r.amount||0),
+          String(r.description||"").replace(/\s+/g," ").trim().toLowerCase()].join("|");
 }
 function findDuplicateReqs(reqs){
   const list = (reqs||[]).filter(r => !isRolledUp(r));
@@ -5560,7 +5566,22 @@ function ERPApp(){
     // before.
     const sheetDupKey = (r) => dupKey((nameAliases && nameAliases.length)
       ? { ...r, name: resolveAliasName(r.name, nameAliases) } : r);
-    const existingByKey = new Map(reqs.map(r => [sheetDupKey(r), r]));
+    // v6.91: Date + Site + Name + Amount alone is not one payment - two
+    // FASTag recharges for two cars on the same day share all four and only
+    // the Description tells them apart. Each key now holds a LIST, a row is
+    // matched to the one with its own Description first, and every existing
+    // payment can be claimed by only one sheet row per sync.
+    const descOf = (r) => String(r.description||"").replace(/\s+/g," ").trim().toLowerCase();
+    const existingByKey = new Map();
+    reqs.forEach(r => { const kk = sheetDupKey(r); if (!existingByKey.has(kk)) existingByKey.set(kk, []); existingByKey.get(kk).push(r); });
+    // Claimed PER SOURCE: the same payment legitimately appears in both
+    // "Payment to be done" and "Master", and each sheet's copy must still
+    // match it - only two rows from the SAME sheet need two payments.
+    const claimedBy = new Map();
+    const srcOf = (c) => String((c && (c.sourceId || c.source)) || "");
+    const isClaimed = (id, c) => (claimedBy.get(id) || new Set()).has(srcOf(c));
+    const claim = (id, c) => { if (!claimedBy.has(id)) claimedBy.set(id, new Set()); claimedBy.get(id).add(srcOf(c)); };
+    const deferredDescReq = [];
     const seenKeys = new Set();
     const updatedIds = new Set();
     const toUpdate = [];
@@ -5797,10 +5818,21 @@ function ERPApp(){
         }
       }
 
-      const k = sheetDupKey(out);
+      const k = sheetDupKey(out) + "|" + descOf(out);   // v6.91: Description is part of "the same row"
       const refKey = out.refNo ? String(out.refNo).trim().toLowerCase() : "";
       const byRef = refKey ? existingByRefNo.get(refKey) : null;
-      const existing = (byRef && !updatedIds.has(byRef.id)) ? byRef : existingByKey.get(k);
+      let existing = (byRef && !updatedIds.has(byRef.id) && !isClaimed(byRef.id, c)) ? byRef : null;
+      if (!existing) {
+        const sameDesc = (existingByKey.get(sheetDupKey(out)) || []).filter(r => descOf(r) === descOf(out));
+        // Rows identical down to the Description are still treated as one
+        // payment, exactly as before (a row typed twice in the sheet).
+        existing = sameDesc.find(r => !isClaimed(r.id, c)) || sameDesc[0] || null;
+      }
+      // Same Date/Site/Name/Amount but a different Description: tried after
+      // every row has claimed its exact match (it may be an edited
+      // description - or a second, separate payment).
+      if (!existing && (existingByKey.get(sheetDupKey(out)) || []).length) { deferredDescReq.push({ c, out, k, sheetHasNet }); return; }
+      if (existing) claim(existing.id, c);
 
       // v6.75: no exact match (Ref No. / alias-resolved dupKey) - this row is
       // set aside and only tried against the Date+Site+Amount soft match
@@ -5830,6 +5862,17 @@ function ERPApp(){
     // when both rows carry one, otherwise a shared name word that isn't a
     // common one like Kumar/Singh - and only one unmatched incoming row with
     // that key, so a leaver's row is never renamed to a new joiner's.
+    // v6.91: rows whose Date/Site/Name/Amount exist in the app but whose
+    // Description didn't match any of them: an existing payment still
+    // unclaimed after the exact pass is taken as the same payment with its
+    // description edited; when every one is already claimed, the row is a
+    // separate payment (the second car's FASTag) and comes in as new.
+    deferredDescReq.forEach(({ c, out, k, sheetHasNet }) => {
+      const open = (existingByKey.get(sheetDupKey(out)) || []).filter(r => !isClaimed(r.id, c) && !updatedIds.has(r.id));
+      if (open.length) { claim(open[0].id, c); exactPairsReq.push({ out, existing: open[0] }); finishReqRow(c, out, k, sheetHasNet, open[0]); return; }
+      deferredSoftReq.push({ c, out, k, sheetHasNet });
+    });
+
     const reqSoftKey = (r) => [matchDate(r), String(r.site||"").trim().toLowerCase(), Number(r.amount||0)].join("|");
     const deferredSoftCount = new Map();
     deferredSoftReq.forEach(d => { const sk = reqSoftKey(d.out); deferredSoftCount.set(sk, (deferredSoftCount.get(sk)||0) + 1); });
@@ -5838,7 +5881,7 @@ function ERPApp(){
       if (!seenKeys.has(k)) {
         const sk = reqSoftKey(out);
         const sharing = reqs.filter(r => reqSoftKey(r) === sk);
-        const open = sharing.filter(r => !matchedThisSyncReq.has(r.id) && !updatedIds.has(r.id));
+        const open = sharing.filter(r => !matchedThisSyncReq.has(r.id) && !updatedIds.has(r.id) && !isClaimed(r.id, c));
         if (sharing.length === 1 && open.length === 1) existing = open[0];
         else if (open.length === 1 && deferredSoftCount.get(sk) === 1 && samePayeeLikely(out, open[0], nameAliases)) existing = open[0];
       }
