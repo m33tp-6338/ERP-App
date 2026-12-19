@@ -250,7 +250,7 @@
 <script type="text/babel" data-presets="react">
 const { useState, useEffect, useCallback, useMemo } = React;
 
-const APP_VERSION = "6.92";
+const APP_VERSION = "6.93";
 
 /* ---------- Google Drive backup ----------
    Paste your own OAuth Client ID below (from Google Cloud Console — see README.md,
@@ -278,6 +278,8 @@ const GOOGLE_DRIVE_APP_ID = "60621934527";
 
 /* Newest first. Add a block each time something changes. */
 const CHANGELOG = [
+  { v:"6.93", date:"2026-12-19", title:"Sync review shows only real changes", items:[
+    "Fixed: every Sheets sync listed about 1,600 old payments under \"Already in the app - will be updated\". Payments that sit in both Payment to be done and Master were switching an internal source tag between the two sheets each time; nothing visible changed. The tag now stays put, so the list shows only payments whose details really changed."]},
   { v:"6.92", date:"2026-12-18", title:"Rename several payments at once", items:[
     "Payment Register → select payments → options → \"Change name\": give them all one name (pick a ledger name or type one). Each is linked to that ledger, at its own site when there are several.",
     "When every payment under an old spelling is renamed, the old spelling is remembered for Sheets sync, so Payment to be done / Master rows with the old name are matched instead of added again.",
@@ -5675,7 +5677,12 @@ function ERPApp(){
           // since-recreated source) still becomes eligible for the "No longer
           // in this sheet" check below without every old row needing a touch
           // by hand - same approach as Expenses' v6.63 backfill.
-          if (existing.reqSyncSourceId !== out.reqSyncSourceId) fieldPatch.reqSyncSourceId = out.reqSyncSourceId;
+          // v6.93: only when the tag is EMPTY or points at a source that no
+          // longer exists. A payment listed in both "Payment to be done" and
+          // "Master" used to flip its tag between the two on every sync, which
+          // listed ~1,600 old payments under "will be updated" each time.
+          if (existing.reqSyncSourceId !== out.reqSyncSourceId &&
+              (!existing.reqSyncSourceId || !(sheets||[]).some(sh => sh.id === existing.reqSyncSourceId))) fieldPatch.reqSyncSourceId = out.reqSyncSourceId;
           // v6.77: a payment saved with a garbled "1.23457E+14" account gets the full number
           if (isGarbledAccNo(existing.accNo) && out.accNo && !isGarbledAccNo(out.accNo)) fieldPatch.accNo = out.accNo;
           if (canPromoteToPaid) {
@@ -5937,7 +5944,7 @@ function ERPApp(){
 
     const ledgerBankFills = [...bankFillById.entries()].map(([vendorId, f]) => ({ vendorId, name: f.name, accNo: f.accNo, ifsc: f.ifsc }));
     queueResult({ kind, toAdd, toUpdate, toRemove, duplicates, errors, failures, missing, map, headers, list, fileReport, skippedFiles, seenFiles, notes, newMasterEntries, masterAccountFlags, ledgerBankFills });
-  }, [lists, expenses, reqs, recurring, cards, cashTxns, machines, diesel, dieselLog, dieselLogPurchases, dieselLogMachines, vendors, nameAliases]);
+  }, [lists, expenses, reqs, recurring, cards, cashTxns, machines, diesel, dieselLog, dieselLogPurchases, dieselLogMachines, vendors, nameAliases, sheets]);
 
   const syncSheets = useCallback(async (list, opts) => {
     const silent = !!(opts && opts.silent);
