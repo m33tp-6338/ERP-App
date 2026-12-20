@@ -250,7 +250,7 @@
 <script type="text/babel" data-presets="react">
 const { useState, useEffect, useCallback, useMemo } = React;
 
-const APP_VERSION = "6.93";
+const APP_VERSION = "6.94";
 
 /* ---------- Google Drive backup ----------
    Paste your own OAuth Client ID below (from Google Cloud Console — see README.md,
@@ -278,6 +278,10 @@ const GOOGLE_DRIVE_APP_ID = "60621934527";
 
 /* Newest first. Add a block each time something changes. */
 const CHANGELOG = [
+  { v:"6.94", date:"2026-12-20", title:"Payment exports match the sheet, with bank details and totals", items:[
+    "Requisitions export and Payment Register export (all and selected) now have exactly the \"Payment to be done\" columns: Date, Site, Category, Sub -Category, Name, Paid By, Amount, Amount After TDS, Description, Payment Status, A/C NO., IFSC CODE - rows paste straight across.",
+    "A/C NO. and IFSC come from the payment, or from its ledger when the payment has none. Sync also fills a blank A/C NO. / IFSC from the sheet (never overwrites one).",
+    "Two total lines at the bottom: TOTAL (billed Amount) and FINAL TOTAL - Amount After TDS wherever there is one, otherwise the Amount."]},
   { v:"6.93", date:"2026-12-19", title:"Sync review shows only real changes", items:[
     "Fixed: every Sheets sync listed about 1,600 old payments under \"Already in the app - will be updated\". Payments that sit in both Payment to be done and Master were switching an internal source tag between the two sheets each time; nothing visible changed. The tag now stays put, so the list shows only payments whose details really changed."]},
   { v:"6.92", date:"2026-12-18", title:"Rename several payments at once", items:[
@@ -1799,6 +1803,56 @@ function ledgerIndex(vendors){
 }
 // Which ledger a payment belongs to: an id, or undefined when it can't be told
 // apart (then the old "link or same name" rule applies, as before).
+// v6.94: ONE layout for every payment export (Requisitions export, Payment
+// Register export and its "Export selected"), column for column the same as
+// the "Payment to be done" sheet, so rows paste straight across:
+//   Date | Site | Category | Sub -Category | Name | Paid By | Amount |
+//   Amount After TDS | Description | Payment Status | A/C NO. | IFSC CODE
+//  - Date / Payment Status are real Excel dates (dd-mm-yyyy); Payment Status
+//    is the paid date, or "Pending";
+//  - A/C NO. / IFSC: the payment's own, else its linked ledger's;
+//  - two total lines at the bottom: the billed Amount, and the Final Total -
+//    Amount After TDS wherever there is one, otherwise the Amount.
+const PAYMENT_SHEET_COLS = ["Date","Site","Category","Sub -Category","Name","Paid By","Amount","Amount After TDS","Description","Payment Status","A/C NO.","IFSC CODE"];
+function paymentExportSheet(rows, vendors){
+  const ix = ledgerIndex(vendors || []);
+  const xd = (iso) => { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso || "")); return m ? new Date(+m[1], +m[2] - 1, +m[3]) : ""; };
+  const afterTds = (r) => {
+    if (r.paidAmount !== "" && r.paidAmount != null && Number(r.paidAmount) > 0) return Math.round(Number(r.paidAmount) * 100) / 100;
+    const t = Number(r.tdsAmount || 0), a = Number(r.amount || 0);
+    return t > 0 && t < a ? Math.round((a - t) * 100) / 100 : "";
+  };
+  const bank = (r) => {
+    let acc = String(r.accNo || "").trim(), ifsc = String(r.ifsc || "").trim();
+    if (!acc || !ifsc) {
+      const id = ledgerIdForReq(r, vendors || []);
+      const v = id ? ix.byId.get(id) : null;
+      if (v) { if (!acc) acc = String(v.accNo || "").trim(); if (!ifsc) ifsc = String(v.ifsc || "").trim(); }
+    }
+    return { acc, ifsc };
+  };
+  let billed = 0, finalTotal = 0;
+  const aoa = [PAYMENT_SHEET_COLS];
+  rows.forEach(r => {
+    const a = Number(r.amount) || 0, n = afterTds(r), b = bank(r);
+    billed += a; finalTotal += (n === "" ? a : n);
+    const paid = r.paymentStatus === "Paid" || !!r.paymentDate;
+    aoa.push([xd(r.date), r.site || "", r.category || "", r.subCategory || "", r.name || "", r.paidBy || "",
+      a, n, r.description || "", paid ? (xd(r.paymentDate) || "Paid") : "Pending", b.acc, b.ifsc]);
+  });
+  const last = aoa.length;
+  aoa.push([], ["", "", "", "", "TOTAL (billed)", "", Math.round(billed * 100) / 100],
+    ["", "", "", "", "FINAL TOTAL", "", "", Math.round(finalTotal * 100) / 100, "After TDS where deducted, otherwise Amount"]);
+  const ws = XLSX.utils.aoa_to_sheet(aoa, { cellDates: true });
+  for (let i = 1; i < last; i++) {
+    for (const c of [0, 9]) { const k = XLSX.utils.encode_cell({ r: i, c }); if (ws[k] && ws[k].t === "d") ws[k].z = "dd-mm-yyyy"; }
+    // account numbers stay text so Excel never rounds them or drops leading zeros
+    const k = XLSX.utils.encode_cell({ r: i, c: 10 }); if (ws[k] && ws[k].v !== "") { ws[k].t = "s"; ws[k].v = String(ws[k].v); }
+  }
+  ws["!cols"] = [12,14,12,14,26,12,12,14,32,14,20,14].map(w => ({ wch: w }));
+  return { ws, count: rows.length, billed, finalTotal };
+}
+
 function ledgerIdForReq(r, vendors, ignoreLink){
   const ix = ledgerIndex(vendors);
   const linked = (!ignoreLink && r.vendorId) ? ix.byId.get(r.vendorId) : null;
@@ -5685,6 +5739,11 @@ function ERPApp(){
               (!existing.reqSyncSourceId || !(sheets||[]).some(sh => sh.id === existing.reqSyncSourceId))) fieldPatch.reqSyncSourceId = out.reqSyncSourceId;
           // v6.77: a payment saved with a garbled "1.23457E+14" account gets the full number
           if (isGarbledAccNo(existing.accNo) && out.accNo && !isGarbledAccNo(out.accNo)) fieldPatch.accNo = out.accNo;
+          // v6.94: the sheet now fills A/C NO. / IFSC from Bank Master, so older
+          // payments saved before that pick up the bank details - blanks only,
+          // a number already in the app is never overwritten.
+          if (!String(existing.accNo || "").trim() && out.accNo && !isGarbledAccNo(out.accNo)) fieldPatch.accNo = out.accNo;
+          if (!String(existing.ifsc || "").trim() && String(out.ifsc || "").trim()) fieldPatch.ifsc = String(out.ifsc).trim();
           if (canPromoteToPaid) {
             fieldPatch.paymentStatus = "Paid";
             fieldPatch.paymentDate = out.paymentDate || existing.paymentDate || out.date;
@@ -9043,18 +9102,7 @@ function ExportTab({ reqs, setReqs, vendors, setVendors, lists, setLists, expens
 
   function exportRows(rows){
     if (rows.length===0) { showToast("Select at least one requisition to export","error"); return; }
-    const data = rows.map(r => ({
-      "Ref No.":r.refNo||"",
-      Date:fmtDate(r.date), Site:r.site, Category:r.category, "Sub-Category":r.subCategory,
-      Name:r.name, Amount:Number(r.amount)||0, Description:r.description,
-      "Payment Status":r.paymentStatus, "A/c No.":r.accNo, "IFSC Code":r.ifsc,
-      "Payment Date":fmtDate(r.paymentDate), "Payment Mode":r.paymentMode||"",
-      "Amount After TDS": r.paidAmount !== "" && r.paidAmount != null ? Number(r.paidAmount)||0
-        : (Number(r.tdsAmount||0) > 0 && Number(r.tdsAmount) < Number(r.amount||0) ? Math.round((Number(r.amount) - Number(r.tdsAmount)) * 100) / 100 : ""),
-      "TDS Deducted": r.tdsAmount ? Number(r.tdsAmount)||0 : "",
-    }));
-    const ws = XLSX.utils.json_to_sheet(data);
-    ws["!cols"] = [{wch:16},{wch:12},{wch:16},{wch:14},{wch:14},{wch:20},{wch:12},{wch:28},{wch:14},{wch:18},{wch:14},{wch:14},{wch:14},{wch:16},{wch:14}];
+    const { ws } = paymentExportSheet(rows, vendors);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Payment Requisition");
     const filename = `Payment_Requisition_${todayStr()}.xlsx`;
@@ -21327,14 +21375,7 @@ function PaymentRegisterTab({ nameAliases, setNameAliases, reqs, setReqs, vendor
   function exportSelectedRows(){
     const rows = reqs.filter(r => selected.has(r.id));
     if (!rows.length) return;
-    const ws = XLSX.utils.json_to_sheet(rows.map(r => ({
-      "Ref No.":r.refNo||"", Date:fmtDate(r.date), Site:r.site||"", Category:r.category||"",
-      "Sub Category":r.subCategory||"", Name:r.name||"", Amount:Number(r.amount)||0,
-      Description:r.description||"",
-      "Payment Status": isInRegister(r) ? fmtDate(r.paymentDate) : "Pending",
-      "Payment Mode":r.paymentMode||"",
-    })));
-    ws["!cols"] = [{wch:16},{wch:12},{wch:16},{wch:14},{wch:14},{wch:22},{wch:12},{wch:28},{wch:15},{wch:14}];
+    const { ws } = paymentExportSheet(rows, vendors);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Payments");
     XLSX.writeFile(wb, `Payments_selected_${todayStr()}.xlsx`);
@@ -21559,16 +21600,7 @@ function PaymentRegisterTab({ nameAliases, setNameAliases, reqs, setReqs, vendor
     // while scrolling recent payments on the device). The screen's own
     // "filtered" sort is left alone — only the exported copy is reordered.
     const exportRows = [...filtered].sort((a,b) => (a.paymentDate||a.date||"").localeCompare(b.paymentDate||b.date||""));
-    const data = exportRows.map(r => ({
-      "Ref No.":r.refNo||"", Date:fmtDate(r.date), Site:r.site,
-      Category:r.category, "Sub Category":r.subCategory, Name:r.name,
-      Amount:Number(r.amount)||0, Description:r.description||"",
-      "Payment Status": isInRegister(r) ? fmtDate(r.paymentDate) : "Pending",
-      "Payment Mode":r.paymentMode||"",
-      "A/c No.":r.accNo||"", "IFSC Code":r.ifsc||"",
-    }));
-    const ws = XLSX.utils.json_to_sheet(data);
-    ws["!cols"] = [{wch:16},{wch:12},{wch:16},{wch:14},{wch:14},{wch:22},{wch:12},{wch:28},{wch:15},{wch:14},{wch:18},{wch:14}];
+    const { ws } = paymentExportSheet(exportRows, vendors);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Payments Made");
     const tag = `${month==="all"?"All":month}${site==="all"?"":"_"+site.replace(/\s+/g,"")}`;
