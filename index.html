@@ -250,7 +250,7 @@
 <script type="text/babel" data-presets="react">
 const { useState, useEffect, useCallback, useMemo } = React;
 
-const APP_VERSION = "6.94";
+const APP_VERSION = "6.95";
 
 /* ---------- Google Drive backup ----------
    Paste your own OAuth Client ID below (from Google Cloud Console — see README.md,
@@ -278,6 +278,12 @@ const GOOGLE_DRIVE_APP_ID = "60621934527";
 
 /* Newest first. Add a block each time something changes. */
 const CHANGELOG = [
+  { v:"6.95", date:"2026-12-20", title:"Sheet Description syncs in; no more flip-flopping updates", items:[
+    "A Description written or corrected in the sheet now updates the payment in the app on the next sync, so it also appears in exports. A blank cell never wipes one.",
+    "A payment listed in both \"Payment to be done\" and Master takes corrections only from the sheet it is filed under. Where the two sheets disagree (e.g. Labour vs Service), it no longer flips back and forth on every sync.",
+    "Fixed: a payment listed twice in the same sheet with different Category no longer switches between them on each sync - the first row wins.",
+    "Fixed: a Master row whose description differed could be added as a duplicate when \"Payment to be done\" had already updated the same payment in that sync.",
+    "The update review now shows Description, A/C No. and IFSC changes."]},
   { v:"6.94", date:"2026-12-20", title:"Payment exports match the sheet, with bank details and totals", items:[
     "Requisitions export and Payment Register export (all and selected) now have exactly the \"Payment to be done\" columns: Date, Site, Category, Sub -Category, Name, Paid By, Amount, Amount After TDS, Description, Payment Status, A/C NO., IFSC CODE - rows paste straight across.",
     "A/C NO. and IFSC come from the payment, or from its ledger when the payment has none. Sync also fills a blank A/C NO. / IFSC from the sheet (never overwrites one).",
@@ -5642,6 +5648,7 @@ function ERPApp(){
     const isClaimed = (id, c) => (claimedBy.get(id) || new Set()).has(srcOf(c));
     const claim = (id, c) => { if (!claimedBy.has(id)) claimedBy.set(id, new Set()); claimedBy.get(id).add(srcOf(c)); };
     const deferredDescReq = [];
+    const patchedBySrc = new Set();
     const seenKeys = new Set();
     const updatedIds = new Set();
     const toUpdate = [];
@@ -5719,7 +5726,16 @@ function ERPApp(){
             && !updatedIds.has(existing.id);
 
           const fieldPatch = {};
+          // v6.95: a payment listed in both "Payment to be done" and Master takes
+          // its corrections (Date, Category, Sub-Category, Name, Payment Date,
+          // Description) only from the sheet it is filed under. When the two
+          // sheets disagree (Labour vs Service, "CASH" vs "Cash"), each sync used
+          // to flip it one way and the next sync back - the endless "will be
+          // updated" rows. A blank value in the app is still filled from either.
+          const srcTag = existing.reqSyncSourceId;
+          const ownSheet = !srcTag || srcTag === out.reqSyncSourceId || !(sheets||[]).some(sh => sh.id === srcTag);
           CORRECTABLE_FIELDS.forEach(f => {
+            if (!ownSheet && String(existing[f] ?? "").trim()) return;
             // v6.92: a name renamed in the app (ledger rename, or Change name
             // in Payment Register) is remembered as an alias; the sheet's old
             // spelling must not rename the payment back on the next sync.
@@ -5744,6 +5760,16 @@ function ERPApp(){
           // a number already in the app is never overwritten.
           if (!String(existing.accNo || "").trim() && out.accNo && !isGarbledAccNo(out.accNo)) fieldPatch.accNo = out.accNo;
           if (!String(existing.ifsc || "").trim() && String(out.ifsc || "").trim()) fieldPatch.ifsc = String(out.ifsc).trim();
+          // v6.95: Description edited in the sheet comes across too. Taken only
+          // from the sheet this payment is filed under (its reqSyncSourceId), so
+          // a row listed in both "Payment to be done" and Master with slightly
+          // different wording can't flip back and forth (a blank one in the app
+          // is filled from either); a blank cell never wipes a description.
+          {
+            const d = String(out.description || "").trim();
+            const have = String(existing.description || "").trim();
+            if (d && d !== have && (ownSheet || !have)) fieldPatch.description = d;
+          }
           if (canPromoteToPaid) {
             fieldPatch.paymentStatus = "Paid";
             fieldPatch.paymentDate = out.paymentDate || existing.paymentDate || out.date;
@@ -5777,6 +5803,12 @@ function ERPApp(){
             }
           }
 
+          // v6.95: the same sheet listing one payment twice (a repeated row with a
+          // different Category) patched it twice, each sync ending on a different
+          // one. The first row in the sheet now wins, every time.
+          const patchKey = existing.id + "|" + srcOf(c);
+          if (patchedBySrc.has(patchKey)) { duplicates.push({ data:out, source:c.source, why:"already in the app" }); return; }
+          patchedBySrc.add(patchKey);
           if (Object.keys(fieldPatch).length) {
             updatedIds.add(existing.id);
             toUpdate.push({ id: existing.id, source: c.source, existing, data: out, patch: fieldPatch });
@@ -5943,7 +5975,11 @@ function ERPApp(){
     // description edited; when every one is already claimed, the row is a
     // separate payment (the second car's FASTag) and comes in as new.
     deferredDescReq.forEach(({ c, out, k, sheetHasNet }) => {
-      const open = (existingByKey.get(sheetDupKey(out)) || []).filter(r => !isClaimed(r.id, c) && !updatedIds.has(r.id));
+      // v6.95: "unclaimed" is per sheet. A payment the OTHER sheet already
+      // updated in this sync is still this sheet's own match - excluding it
+      // (as before) turned a Master row into a brand-new duplicate whenever
+      // "Payment to be done" had patched the same payment first.
+      const open = (existingByKey.get(sheetDupKey(out)) || []).filter(r => !isClaimed(r.id, c));
       if (open.length) { claim(open[0].id, c); exactPairsReq.push({ out, existing: open[0] }); finishReqRow(c, out, k, sheetHasNet, open[0]); return; }
       deferredSoftReq.push({ c, out, k, sheetHasNet });
     });
@@ -15512,7 +15548,7 @@ function SheetSyncTab({ settings, setSettings, sheets, setSheets, reqs, setReqs,
           // Name/Payment Date matched by Ref No.), so this only shows
           // "Pending → Paid" when the patch actually promotes, and lists
           // whatever else changed either way instead of assuming.
-          const CORRECTION_LABELS = { date:"Date", category:"Category", subCategory:"Sub-Category", name:"Name", paymentDate:"Payment Date" };
+          const CORRECTION_LABELS = { date:"Date", category:"Category", subCategory:"Sub-Category", name:"Name", paymentDate:"Payment Date", description:"Description", accNo:"A/C No.", ifsc:"IFSC" };
           // v6.50: Expenses can now show up here too (see buildPreview), so
           // it gets the same "what's actually changing" treatment as
           // Requisitions rather than just describing the old, pre-correction
