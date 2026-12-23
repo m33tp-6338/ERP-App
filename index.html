@@ -250,7 +250,7 @@
 <script type="text/babel" data-presets="react">
 const { useState, useEffect, useCallback, useMemo } = React;
 
-const APP_VERSION = "6.95";
+const APP_VERSION = "6.96";
 
 /* ---------- Google Drive backup ----------
    Paste your own OAuth Client ID below (from Google Cloud Console — see README.md,
@@ -278,6 +278,10 @@ const GOOGLE_DRIVE_APP_ID = "60621934527";
 
 /* Newest first. Add a block each time something changes. */
 const CHANGELOG = [
+  { v:"6.96", date:"2026-12-23", title:"Changed bank details in the sheet update the app", items:[
+    "A changed A/C NO. or IFSC in \"Payment to be done\" (e.g. after correcting Bank Master) now replaces the one in the app on sync, and shows in the update review.",
+    "Only a real account number replaces one - notes like \"Paid by HP\" or \"Maintain Balance in Account\" never do; \"{ }\" and spaces are removed.",
+    "If the account changes and the sheet has no IFSC for it, the old IFSC is cleared instead of being left with the wrong account."]},
   { v:"6.95", date:"2026-12-20", title:"Sheet Description syncs in; no more flip-flopping updates", items:[
     "A Description written or corrected in the sheet now updates the payment in the app on the next sync, so it also appears in exports. A blank cell never wipes one.",
     "A payment listed in both \"Payment to be done\" and Master takes corrections only from the sheet it is filed under. Where the two sheets disagree (e.g. Labour vs Service), it no longer flips back and forth on every sync.",
@@ -5649,6 +5653,7 @@ function ERPApp(){
     const claim = (id, c) => { if (!claimedBy.has(id)) claimedBy.set(id, new Set()); claimedBy.get(id).add(srcOf(c)); };
     const deferredDescReq = [];
     const patchedBySrc = new Set();
+    const bankSetBy = new Map();
     const seenKeys = new Set();
     const updatedIds = new Set();
     const toUpdate = [];
@@ -5760,6 +5765,31 @@ function ERPApp(){
           // a number already in the app is never overwritten.
           if (!String(existing.accNo || "").trim() && out.accNo && !isGarbledAccNo(out.accNo)) fieldPatch.accNo = out.accNo;
           if (!String(existing.ifsc || "").trim() && String(out.ifsc || "").trim()) fieldPatch.ifsc = String(out.ifsc).trim();
+          // v6.96: a CHANGED A/C NO. / IFSC in the sheet (e.g. after correcting
+          // Bank Master) now replaces the one in the app. Only a real account
+          // number counts (letters/digits, 6+ digits, "{ }" and spaces removed),
+          // so notes like "Paid by HP" or "Maintain Balance in Account" never
+          // replace one. Only Payment to be done has these columns, and one sheet
+          // per payment per sync (bankSetBy), so it can't flip back and forth.
+          {
+            const cleanAcc = (x) => String(x == null ? "" : x).replace(/[{}\s]/g, "");
+            const realAcc = (x) => { const c = cleanAcc(x); return /^[0-9A-Za-z]+$/.test(c) && (c.match(/\d/g) || []).length >= 6 && !isGarbledAccNo(c) ? c : ""; };
+            const realIfsc = (x) => { const c = String(x == null ? "" : x).replace(/\s/g, "").toUpperCase(); return /^[A-Z]{4}0[A-Z0-9]{6}$/.test(c) ? c : ""; };
+            const owner = bankSetBy.get(existing.id);
+            if (!owner || owner === srcOf(c)) {
+              const acc = realAcc(out.accNo), haveAcc = String(existing.accNo || "").trim();
+              const ifsc = realIfsc(out.ifsc), haveIfsc = String(existing.ifsc || "").trim();
+              let touched = false;
+              if (acc && haveAcc && acc !== haveAcc) {
+                fieldPatch.accNo = acc; touched = true;
+                // a new account with no IFSC beside it: the old IFSC belongs to the
+                // old account, so it is cleared rather than left mismatched
+                if (!ifsc && haveIfsc) fieldPatch.ifsc = "";
+              }
+              if (ifsc && haveIfsc && ifsc !== haveIfsc.toUpperCase()) { fieldPatch.ifsc = ifsc; touched = true; }
+              if (touched || fieldPatch.accNo || fieldPatch.ifsc) bankSetBy.set(existing.id, srcOf(c));
+            }
+          }
           // v6.95: Description edited in the sheet comes across too. Taken only
           // from the sheet this payment is filed under (its reqSyncSourceId), so
           // a row listed in both "Payment to be done" and Master with slightly
@@ -15565,7 +15595,7 @@ function SheetSyncTab({ settings, setSettings, sheets, setSheets, reqs, setReqs,
                   .filter(f => CORRECTION_LABELS[f] && !(f === "paymentDate" && u.patch.paymentStatus === "Paid"))
                   .map(f => (
                     <span key={f} style={{ color:MUTED }}>
-                      {" "}· {CORRECTION_LABELS[f]} → {(f === "date" || f === "paymentDate") ? fmtDate(u.patch[f]) : u.patch[f]}
+                      {" "}· {CORRECTION_LABELS[f]} → {u.patch[f] === "" ? "(cleared)" : (f === "date" || f === "paymentDate") ? fmtDate(u.patch[f]) : u.patch[f]}
                     </span>
                   ))}
               </React.Fragment>
